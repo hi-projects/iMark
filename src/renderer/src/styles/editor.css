@@ -1235,6 +1235,19 @@
 }
 
 /*
+ * 公式编号改由 JS 按全文顺序写进 .eqn-num 的 data-eqn-no(见
+ * editor/mathNumbering.ts),这里替换 KaTeX 自带的 CSS 计数器。
+ *
+ * 计数器只统计 DOM 里现存的 .eqn-num,而 CM 只渲染视口:滚走的公式不入
+ * 计数,同一篇文档滚一次编号就从头数(前面编到 6,下面又从 1 开始)。
+ * 编辑器内因此一律用显式编号;类名只挂在编辑器里的公式上,导出 HTML
+ * (全文同一个 DOM)仍走 KaTeX 的计数器,两边算出来的数字一致。
+ */
+.cm-md-eqn-manual .katex .eqn-num::before {
+  content: "(" attr(data-eqn-no) ")";
+}
+
+/*
  * 多行公式的每一行落在 .katex-html 的行盒里(行之间由 .katex-newline 断开)。
  * 行盒高度由 line-height 决定 —— 这里让它走「块内间距 → 公式块行距」,
  * 与正文行间距、浮窗预览完全分开。调正文行距不会再拉动公式里的行。

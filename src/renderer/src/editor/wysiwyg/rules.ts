@@ -83,6 +83,12 @@ export interface RuleContext {
    * 但要跟普通正文一样做边界裁切。
    */
   blockKindAt(pos: number): BlockKind | null
+  /**
+   * 该处块级公式的第一个自动编号(全文统一编号,见 editor/mathNumbering.ts)。
+   * 编号必须按全文顺序算 —— 编辑区只渲染视口,交给 KaTeX 的 CSS 计数器会
+   * 随滚动从头数。
+   */
+  mathStartAt(from: number): number
 }
 
 // ---------- 基础 emit 工具 ----------
@@ -1555,7 +1561,7 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
       if (firstLine.number === lastLine.number) {
         // 单行 $$...$$:直接整体替换
         addLine(ctx, firstLine.from, 'cm-md-math-host')
-        hideWithWidget(ctx, node.from, node.to, new MathWidget(tex, true))
+        hideWithWidget(ctx, node.from, node.to, new MathWidget(tex, true, ctx.mathStartAt(node.from)))
         return false
       }
       /*
@@ -1570,7 +1576,12 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
       // 多行:首行渲染公式,其余行清空内容并折叠高度
       // (扩展的装饰不能跨行 replace,故逐行处理)
       addLine(ctx, firstLine.from, 'cm-md-math-host')
-      hideWithWidget(ctx, firstLine.from, firstLine.to, new MathWidget(tex, true))
+      hideWithWidget(
+        ctx,
+        firstLine.from,
+        firstLine.to,
+        new MathWidget(tex, true, ctx.mathStartAt(node.from))
+      )
       for (let n = firstLine.number + 1; n <= lastLine.number; n++) {
         const line = ctx.doc.line(n)
         hide(ctx, line.from, line.to)

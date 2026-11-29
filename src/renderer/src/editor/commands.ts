@@ -505,7 +505,79 @@ export function handleEnter(view: EditorView): boolean {
   if (isImeComposing()) return false
   if (completeFenceOnEnter(view)) return true
   if (exitListOnEmptyItem(view)) return true
+  if (unlistAtContentStart(view)) return true
   return insertParagraph(view)
+}
+
+/**
+ * 「- 内容」这一行的正文起点(列表标记、任务复选框和随后的空白之后)。
+ * 不是完整的顶层列表项、或者标记后面还没敲空格时返回 null。
+ */
+function listItemContentStart(state: EditorState, line: Line): number | null {
+  const offset = line.text.search(/\S/)
+  if (offset < 0) return null
+  let mark: SyntaxNode | null = syntaxTree(state).resolveInner(line.from + offset, 1)
+  while (mark && mark.name !== 'ListMark') mark = mark.parent
+  if (!mark || mark.name !== 'ListMark') return null
+  const item = mark.parent
+  const list = item?.parent
+  if (!item || item.name !== 'ListItem' || !list) return null
+  if (list.name !== 'BulletList' && list.name !== 'OrderedList') return null
+  // 只处理顶格列表:嵌套项退出外层列表会把缩进和层级一起带走,行为不直观
+  if (list.parent?.name !== 'Document') return null
+  const charAt = (pos: number): string =>
+    state.doc.sliceString(pos, Math.min(pos + 1, state.doc.length))
+  // 标记后必须有空格 / Tab:只敲了 `-` 的行还是正文(见 rules.ts 的 markerComplete)
+  if (charAt(mark.to) !== ' ' && charAt(mark.to) !== '\t') return null
+  let pos = mark.to
+  // 任务项的复选框也属于标记
+  const task = item.getChild('TaskMarker')
+  if (task) {
+    if (charAt(task.to) !== ' ' && charAt(task.to) !== '\t') return null
+    pos = task.to
+  }
+  while (pos < line.to) {
+    const ch = charAt(pos)
+    if (ch !== ' ' && ch !== '\t') break
+    pos++
+  }
+  return pos
+}
+
+/**
+ * 列表项正文开头回车:把这一项从列表里摘出来,变成正文。
+ *
+ * 默认的 `insertNewlineContinueMarkup` 会在光标前拆出一个新的空标记行,
+ * 那条源码是「-」后面没有空格 —— wysiwyg 只把完整标记画成圆点
+ * (见 rules.ts 的 markerComplete),屏幕上就是一条光秃秃的横线,既不是
+ * 正文也不是列表项。按 iMark「回车 = 新段」的语义,这里直接删掉标记,
+ * 并在列表与正文之间补一条分隔空行:这一行成为普通段落,上面的列表到此
+ * 结束,光标停在正文开头。
+ *
+ * 列表和这一行之间必须有空行,否则输入法 / Markdown 都会把正文当成最后
+ * 一项的懒续行(别的编辑器打开还是列表)。上方已经是空行 / 文档开头时
+ * 不再多补。
+ *
+ * 只处理顶格列表项(见 listItemContentStart);嵌套列表 / 引用仍交给默认命令。
+ */
+function unlistAtContentStart(view: EditorView): boolean {
+  const state = view.state
+  const sel = state.selection
+  if (sel.ranges.length > 1 || !sel.main.empty) return false
+  const pos = sel.main.head
+  const line = state.doc.lineAt(pos)
+  const start = listItemContentStart(state, line)
+  // 空列表项(内容起点就是行尾)交给 exitListOnEmptyItem / 默认命令,行为不变
+  if (start === null || start !== pos || start >= line.to) return false
+  const prev = line.number > 1 ? state.doc.line(line.number - 1) : null
+  const insert = prev && /\S/.test(prev.text) ? state.lineBreak : ''
+  view.dispatch({
+    changes: { from: line.from, to: pos, insert },
+    selection: EditorSelection.cursor(line.from + insert.length),
+    scrollIntoView: true,
+    userEvent: 'input'
+  })
+  return true
 }
 
 /** 这一行往下还有没有正文(标题后面全是空行 = 文末) */

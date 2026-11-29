@@ -4,6 +4,7 @@ import { redo, undo } from '@codemirror/commands'
 import { syntaxTree } from '@codemirror/language'
 import katex from 'katex'
 import { mathForKatex } from '../math'
+import { fillEquationNumbers } from '../mathNumbering'
 import { renderInline } from './inline'
 import { mermaidErrorMessage, renderMermaid, type MermaidTheme } from '../../services/mermaid'
 import { runExtensionCommand } from '../../services/extensionService'
@@ -17,13 +18,23 @@ export type TableAlign = 'left' | 'center' | 'right' | null
 export class MathWidget extends WidgetType {
   constructor(
     readonly tex: string,
-    readonly displayMode: boolean
+    readonly displayMode: boolean,
+    /**
+     * 该块第一个自动编号(全文统一编号,见 editor/mathNumbering.ts);
+     * 块里没有自动编号时填 1。必须参与 eq():同一段 TeX 出现在两个位置时
+     * CodeMirror 会复用 DOM,不比较它会留下上一处的旧编号。
+     */
+    readonly startNo = 1
   ) {
     super()
   }
 
   eq(other: MathWidget): boolean {
-    return other.tex === this.tex && other.displayMode === this.displayMode
+    return (
+      other.tex === this.tex &&
+      other.displayMode === this.displayMode &&
+      other.startNo === this.startNo
+    )
   }
 
   toDOM(): HTMLElement {
@@ -38,6 +49,8 @@ export class MathWidget extends WidgetType {
         output: 'html',
         trust: false
       })
+      // 编号由编辑器按全文顺序写入(CSS 计数器在虚拟化 DOM 里会随滚动重置)
+      if (this.displayMode) fillEquationNumbers(el, this.startNo)
     } catch {
       el.textContent = this.displayMode ? `$$${this.tex}$$` : `$${this.tex}$`
       el.classList.add('cm-md-math-error')

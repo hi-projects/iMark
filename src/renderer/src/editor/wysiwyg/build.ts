@@ -3,6 +3,7 @@ import type { SyntaxNode, Tree } from '@lezer/common'
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { Transaction, type ChangeDesc, type EditorState, type Line, type Range, type Text } from '@codemirror/state'
 import { getPendingFence } from '../pendingFence'
+import { mathNumbering } from '../mathNumbering'
 import { autoTitleChanges, caretGroupRange, codeTabsField } from './codeTabs'
 import { getEmptyParagraphs } from '../emptyParagraph'
 import { isImeComposing } from '../ime'
@@ -1393,6 +1394,17 @@ export class WysiwygPlugin {
           let node = tree.resolveInner(safe, 1)
           while (node.parent && node.parent.name !== 'Document') node = node.parent
           return node.parent ? blockKindOf(ctx, node) : null
+        },
+        /*
+         * 全文统一编号:按文档文本顺序算出每块公式的起始编号。只有真的渲染到
+         * 公式块才会走到这里(mathNumbering 自己按 doc 身份缓存,选择/滚动
+         * 事务不重复扫描)。语法树没覆盖全文时编号可能不全,借既有重试机制
+         * 等解析追上——与视口解析未就绪时同一套办法。
+         */
+        mathStartAt: from => {
+          const { starts, complete } = mathNumbering(state)
+          if (!complete) this.scheduleRetry()
+          return starts.get(from) ?? 1
         }
       }
       /*

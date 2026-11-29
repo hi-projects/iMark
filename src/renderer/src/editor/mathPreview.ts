@@ -14,6 +14,7 @@ import type { Extension } from '@codemirror/state'
 import { ViewPlugin, type EditorView, type ViewUpdate } from '@codemirror/view'
 import katex from 'katex'
 import { mathForKatex, mathSource } from './math'
+import { fillEquationNumbers, mathNumbering } from './mathNumbering'
 import { getPendingFence } from './pendingFence'
 
 /** 源码与预览之间、预览与编辑区边缘之间的距离(px) */
@@ -216,6 +217,15 @@ const mathPreviewPlugin = ViewPlugin.fromClass(
         // MathWidget 同款兜底:KaTeX 自己都抛了,至少把源码露出来
         this.el.textContent = hit.display ? `$${hit.tex}$$` : `$${hit.tex}$`
         this.el.classList.add('cm-md-math-preview-error')
+      }
+      /*
+       * 编号与正文走同一套全文编号(见 editor/mathNumbering.ts)。不写的话,
+       * 浮层里的公式会显示 (1),而且它的 .eqn-num 混在 body 级的 CSS 计数器
+       * 里,还可能把别处的编号带偏。
+       */
+      if (hit.display) {
+        const { starts } = mathNumbering(this.view.state)
+        fillEquationNumbers(this.el, starts.get(hit.from) ?? 1)
       }
       this.rendered = { tex: hit.tex, display: hit.display }
     }
