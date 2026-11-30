@@ -31,7 +31,8 @@ import {
 import { exportHtmlForPath } from '../services/fileService'
 import { api } from '../services/api'
 import { notifyError } from '../services/notice'
-import { isInside, joinPath } from '../utils/paths'
+import { copyText } from '../utils/clipboard'
+import { isInside, joinPath, relativeTo } from '../utils/paths'
 
 interface Row {
   node: VaultNode
@@ -334,6 +335,11 @@ const menuEntries = computed<MenuEntry[]>(() => {
   } else {
     entries.push({ label: '导出 HTML...', run: () => void exportHtmlForPath(node.path, node.name) })
   }
+  // 复制路径单独成组:和上面的新建 / 导出、下面的管理器 / 改名 / 删除分开
+  entries.push({ label: '', separator: true, run: () => {} })
+  entries.push({ label: '复制绝对路径', run: () => void copyNodePath(node, false) })
+  entries.push({ label: '复制相对路径', run: () => void copyNodePath(node, true) })
+  entries.push({ label: '', separator: true, run: () => {} })
   entries.push({
     label: '在资源管理器中打开',
     run: () => void revealInFileManager(node)
@@ -342,6 +348,18 @@ const menuEntries = computed<MenuEntry[]>(() => {
   entries.push({ label: '删除', danger: true, run: () => void onDelete(node) })
   return entries
 })
+
+/**
+ * 复制文件 / 文件夹路径。
+ *
+ * 绝对路径直接取节点路径;相对路径相对于**当前仓库根**,与快速切换器、
+ * Markdown 链接用的是同一个基准。复制成功不打扰用户,失败才提示。
+ */
+async function copyNodePath(node: VaultNode, relative: boolean): Promise<void> {
+  const relativePath = appStore.vaultPath ? relativeTo(appStore.vaultPath, node.path) : null
+  const text = relative ? relativePath ?? node.name : node.path
+  if (!(await copyText(text))) notifyError('复制路径', new Error('剪贴板不可用'))
+}
 
 async function openMenu(e: MouseEvent, node: VaultNode): Promise<void> {
   selectedPath.value = node.path

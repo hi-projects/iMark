@@ -14,6 +14,20 @@ import { formatWidthsDirective, normalizeWidths } from '../../services/tableWidt
 /** 单元格对齐方式,取自 GFM 分隔行里的冒号;null = 文档没声明,交给 CSS */
 export type TableAlign = 'left' | 'center' | 'right' | null
 
+/**
+ * 鼠标是不是按在元素**自己的**横向滚动条上。
+ *
+ * 只有真的横向溢出(滚动条可见)时才算;`offsetHeight - clientHeight` 就是
+ * 横向滚动条占掉的高度(元素没有边框)。公式块 / 表格这类可横向滚动的 widget
+ * 用它区分「点内容(该进源码编辑)」与「拖滚动条」。
+ */
+function hitsHorizontalScrollbar(el: HTMLElement, event: MouseEvent): boolean {
+  if (el.scrollWidth <= el.clientWidth) return false
+  const bar = el.offsetHeight - el.clientHeight
+  if (bar <= 0) return false
+  return event.clientY >= el.getBoundingClientRect().bottom - bar
+}
+
 /** LaTeX 公式:用 KaTeX 渲染成静态 HTML。throwOnError:false 时错误公式由 KaTeX 自己标红显示 */
 export class MathWidget extends WidgetType {
   constructor(
@@ -54,6 +68,17 @@ export class MathWidget extends WidgetType {
     } catch {
       el.textContent = this.displayMode ? `$$${this.tex}$$` : `$${this.tex}$`
       el.classList.add('cm-md-math-error')
+    }
+    if (this.displayMode) {
+      /*
+       * 公式太宽时块内会出现横向滚动条。按在滚动条上的 mousedown 不能让
+       * CodeMirror 按坐标映射到源码 —— 那会立刻「点进公式」把渲染态切成源码,
+       * 滚动条在拖动开始前就消失了。只拦住事件传播,不 preventDefault:
+       * 浏览器自带的滚动条拖动还要继续工作。
+       */
+      el.addEventListener('mousedown', event => {
+        if (hitsHorizontalScrollbar(el, event)) event.stopPropagation()
+      })
     }
     return el
   }

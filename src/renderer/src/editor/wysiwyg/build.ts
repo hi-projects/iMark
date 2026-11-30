@@ -6,7 +6,7 @@ import { getPendingFence } from '../pendingFence'
 import { mathNumbering } from '../mathNumbering'
 import { autoTitleChanges, caretGroupRange, codeTabsField } from './codeTabs'
 import { getEmptyParagraphs } from '../emptyParagraph'
-import { isImeComposing } from '../ime'
+import { clearImeComposition, isImeComposing, onStaleComposition } from '../ime'
 import { applyRule, blockKindOf, collapseBlankRuns, type LinkInfo, type RuleContext } from './rules'
 import {
   caretOutsideRenderedTable,
@@ -182,11 +182,30 @@ function isCompositionChange(update: ViewUpdate): boolean {
  * 的内容,不是文末。点击位置在最后一行底部以下,才当作「想在文末新起一段」。
  */
 function clickBelowDocEnd(view: EditorView, event: MouseEvent): boolean {
+  // 编辑器自己的滚动条也是「文末下方的空白」:点/拖它不能被当成把光标移到文末
+  if (hitsEditorScrollbar(view, event)) return false
   const coords = view.coordsAtPos(view.state.doc.length)
   if (!coords) return false
   const box = view.scrollDOM.getBoundingClientRect()
   if (coords.bottom < box.top || coords.top > box.bottom) return false
   return event.clientY > coords.bottom + 1
+}
+
+/**
+ * 鼠标是不是按在编辑器滚动容器的滚动条上。
+ *
+ * 滚动条在 layout 上占掉的宽 / 高就是 `offset - client`;只有真的出现滚动条时
+ * 才把对应边缘的一窄条算作滚动条。overlay 滚动条不占布局,这里自然不会误判。
+ */
+function hitsEditorScrollbar(view: EditorView, event: MouseEvent): boolean {
+  const scroller = view.scrollDOM
+  const rect = scroller.getBoundingClientRect()
+  const horizontal = scroller.offsetHeight - scroller.clientHeight
+  const vertical = scroller.offsetWidth - scroller.clientWidth
+  return (
+    (horizontal > 0 && event.clientY >= rect.bottom - horizontal) ||
+    (vertical > 0 && event.clientX >= rect.right - vertical)
+  )
 }
 
 /**
@@ -365,6 +384,27 @@ export class WysiwygPlugin {
   /** 指针选区正在排队修正(避免每个 mousemove 都叠加一次) */
   private snapScheduled = false
   private onWindowMouseUp = (): void => this.endPointerDown()
+  /** 取消 ime.ts 的僵死组合通知(见构造函数) */
+  private readonly offStaleComposition: () => void
+  /**
+   * 普通按键到达、但组合态还挂着时,确认它是不是僵死的。
+   * 全局状态已经判断过并清掉了(ime.ts);这里只补「CM 自己停在 composing」的情况。
+   */
+  private readonly onStaleKeydown = (event: KeyboardEvent): void => {
+    if (event.isComposing || event.keyCode === 229) return
+    if (!this.composing && !this.view.composing) return
+    if (!isImeComposing()) this.endComposition()
+  }
+
+  /**
+   * 鼠标点进正文 / 编辑器重新获得焦点:输入法组合必然已经结束。
+   * 某些 IME 会把 compositionend 丢得干干净净(连后续 keydown 都还带
+   * isComposing),按键兜底救不回来,这两个入口必须无条件收尾。
+   */
+  resetImeState(): void {
+    clearImeComposition()
+    this.endComposition()
+  }
   private mathRepaintScheduled = false
   /**
    * 打开文档时按「连排空行」还原出来的空段落位置。
@@ -385,6 +425,15 @@ export class WysiwygPlugin {
     this.mathSource = selectionInMath(view.state)
     this.rebuild()
     this.scheduleCaretGuard()
+    /*
+     * compositionend 丢失时,CodeMirror 的 inputState.composing 会一直 > 0,
+     * 之后所有 keydown 都被它当成「组合中」忽略 —— 回车 / Backspace 毫无反应。
+     * 全局按键监听(ime.ts)在捕获阶段清掉僵死状态后通知这里,顺手把 CM 的
+     * 内部状态也复位。另外单独监听一次 keydown,兜住「全局状态正常、只有 CM
+     * 停在组合中」的情况。
+     */
+    this.offStaleComposition = onStaleComposition(() => this.endComposition())
+    window.addEventListener('keydown', this.onStaleKeydown, true)
     /*
      * 主题切换只改 <html data-theme> 上的 CSS 变量,不会产生编辑器事务。
      * 表格/公式/图片全靠 CSS 变量就能跟着变,但 Mermaid 的配色是渲染时烘进 SVG 的 ——
@@ -410,6 +459,8 @@ export class WysiwygPlugin {
   destroy(): void {
     this.themeObserver?.disconnect()
     this.themeObserver = null
+    this.offStaleComposition()
+    window.removeEventListener('keydown', this.onStaleKeydown, true)
     window.removeEventListener('blur', this.windowBlur)
     window.removeEventListener('mouseup', this.onWindowMouseUp, true)
   }
@@ -1424,14 +1475,24 @@ export class WysiwygPlugin {
           if (!node || node.parent?.name !== 'Document') return false
           return blockKindOf(ctx, node) !== null
         }
+        const blank = (n: number): boolean =>
+          n < 1 || n > state.doc.lines || !/\S/.test(state.doc.line(n).text)
         let above = line.number - 1
-        while (above >= 1 && !/\S/.test(state.doc.line(above).text)) above -= 1
+        while (above >= 1 && blank(above)) above -= 1
         let below = line.number + 1
-        while (below <= state.doc.lines && !/\S/.test(state.doc.line(below).text)) below += 1
-        const top = above < 1 || pairedBlockAt(state.doc.line(above).from)
+        while (below <= state.doc.lines && blank(below)) below += 1
+        /*
+         * 段首 / 段尾的判断必须和 trimParagraphEdge 一样**看紧邻的那一行**:
+         * 只有紧邻是空行(或文首/文末)才是这一侧的段落边缘。只看「最近的内容
+         * 块」会多裁:空段落下面直接贴着正文时,敲进第一个字后它并不是段尾,
+         * 裁切被摘掉,行盒突然长高半档,下面内容整片往下跳。
+         */
+        const top =
+          blank(line.number - 1) && (above < 1 || pairedBlockAt(state.doc.line(above).from))
         // 文末(new paragraph 后面什么都没有)也按正文裁下侧,与规则里一致:
         // 回车在文末起的新段,空着时和敲进字后行盒一样高。
-        const bottom = below > state.doc.lines || pairedBlockAt(state.doc.line(below).from)
+        const bottom =
+          blank(line.number + 1) && (below > state.doc.lines || pairedBlockAt(state.doc.line(below).from))
         return [top ? 'cm-md-para-trim-top' : '', bottom ? 'cm-md-para-trim-bottom' : '']
           .filter(Boolean)
           .join(' ')
@@ -1554,11 +1615,18 @@ export const wysiwygViewPlugin = ViewPlugin.fromClass(WysiwygPlugin, {
       view.plugin(wysiwygViewPlugin)?.onEditorBlur()
       return false
     },
+    focus(_event, view) {
+      // 重新获得焦点时组合必然已经结束(IME 不会跨窗口存活)
+      view.plugin(wysiwygViewPlugin)?.resetImeState()
+      return false
+    },
     mouseup(event, view) {
       if (event.button === 0) view.plugin(wysiwygViewPlugin)?.endPointerDown()
       return false
     },
     mousedown(event, view) {
+      // 点进正文也意味着组合结束 —— 不管 compositionend 有没有补发
+      view.plugin(wysiwygViewPlugin)?.resetImeState()
       if (event.button === 0) view.plugin(wysiwygViewPlugin)?.beginPointerDown()
       if (event.button !== 0) return false
       const target = event.target instanceof Element ? event.target : null

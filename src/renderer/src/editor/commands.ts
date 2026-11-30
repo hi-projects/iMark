@@ -820,6 +820,45 @@ export function deleteBlockStartBackward(view: EditorView): boolean {
 }
 
 /**
+ * 光标在空行上时,Delete 一次删掉一条**看得见**的空行。
+ *
+ * 源码里连续的空行在渲染时会被折叠 / 每隔一条恢复成空段落(见
+ * emptyParagraph.ts 与 wysiwyg/build.ts 的 persistedEmptyParagraphs):
+ * 用户屏幕上看到一条空行,底下可能压着好几条源码换行。默认 Delete 一次只删
+ * 一个换行,视觉上要按好几次;这里按 DOM 里**真正渲染出来的下一行**来删,
+ * 一次让下一条可见行(另一条空段落或正文)顶到光标处。
+ *
+ * 只处理顶层空行:列表 / 引用 / 代码块里的空行是容器内容,交给默认命令。
+ */
+function deleteVisibleBlankRow(view: EditorView, line: Line): boolean {
+  const state = view.state
+  const content = view.contentDOM
+  const lineEl = [...content.querySelectorAll<HTMLElement>('.cm-line')].find(
+    el => el.getBoundingClientRect().height > 1 &&
+      view.posAtDOM(el, 0) >= 0 &&
+      state.doc.lineAt(view.posAtDOM(el, 0)).from === line.from
+  )
+  if (!lineEl) return false
+  let next: Element | null = lineEl.nextElementSibling
+  while (next) {
+    if (next.classList.contains('cm-line') && next.getBoundingClientRect().height > 1) break
+    next = next.nextElementSibling
+  }
+  if (!next) return false
+  const nextPos = view.posAtDOM(next, 0)
+  if (nextPos < 0) return false
+  const target = state.doc.lineAt(nextPos).from
+  if (target <= line.from) return false
+  view.dispatch({
+    changes: { from: line.from, to: target },
+    selection: EditorSelection.cursor(line.from),
+    scrollIntoView: true,
+    userEvent: 'delete'
+  })
+  return true
+}
+
+/**
  * 正文行尾 Delete = 收回下一段(与行首退格方向相反,效果对称)。
  *
  * 回车建出的新段在源码里是「段落分隔空行 + 新段」。光标停在上一段行尾按
@@ -838,26 +877,17 @@ export function deleteParagraphBreakForward(view: EditorView): boolean {
   const sel = state.selection.main
   if (state.selection.ranges.length > 1 || !sel.empty) return false
   const line = state.doc.lineAt(sel.head)
-  if (sel.head !== line.to) return false
+  const kind = bodyLineKind(state, line)
   /*
-   * 文档第一行就是空行(空文档回车、再把新段写成标题,上面会剩下一条):
-   * 默认 Delete 一次只删一条换行,看起来要按两次才能把第一行删掉。这里一次
-   * 把开头连续的空行收掉,下面的块直接顶到第一行。
+   * 空行(含只有空白字符的行):按「用户看得见的一行」删。光标在行首或行尾
+   * 都算 —— 空行没有字符可删,Delete 的意图就是去掉这条空行。
+   * 文档第一行是空行时同样走这里:一次把开头连续空行收掉。
    */
-  if (line.number === 1 && bodyLineKind(state, line) === 'blank') {
-    let n = 2
-    while (n <= state.doc.lines && bodyLineKind(state, state.doc.line(n)) === 'blank') n++
-    if (n > state.doc.lines) return false
-    const target = state.doc.line(n)
-    view.dispatch({
-      changes: { from: 0, to: target.from },
-      selection: EditorSelection.cursor(0),
-      scrollIntoView: true,
-      userEvent: 'delete'
-    })
-    return true
+  if (kind === 'blank' && !isContainerBlockAt(state, line)) {
+    return deleteVisibleBlankRow(view, line)
   }
-  if (bodyLineKind(state, line) !== 'plain') return false
+  if (sel.head !== line.to) return false
+  if (kind !== 'plain') return false
 
   // 跳过段落分隔空行,找下一块
   let n = line.number + 1

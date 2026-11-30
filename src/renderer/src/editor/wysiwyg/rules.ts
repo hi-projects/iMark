@@ -297,7 +297,40 @@ function styleQuotedLines(ctx: RuleContext, quote: SyntaxNode): Line | null {
     trimParagraphEdge(ctx, line, quote)
     last = line
   }
+  if (last) styleLazyQuoteLines(ctx, quote, last)
   return last
+}
+
+/**
+ * 引用里没有 `>` 的续行(lazy continuation)。
+ *
+ * CommonMark 把「`> 引用` 的下一行直接写正文」算进 Blockquote。应用一直把这类
+ * 行按正文渲染(不缩进、不画竖线),但它仍然在 Blockquote 节点里 ——
+ * styleParagraphTrim / styleBlockPair 只处理 Document 的直接子节点,于是这段
+ * 正文会丢掉「引用 → 正文」的配对间距和段落裁边:引用一敲进正文,后面这段
+ * 文字的行盒和间距就变了一次,整块跟着跳。
+ *
+ * 这里把它当作引用后面的正文补回同样的配对与首 / 末行裁边;首行是段首,
+ * 引用后面跟着参与配对的块时末行也按段尾裁。
+ */
+function styleLazyQuoteLines(ctx: RuleContext, quote: SyntaxNode, lastQuoted: Line): void {
+  const end = ctx.doc.lineAt(quote.to).number
+  let start: Line | null = null
+  let stop: Line | null = null
+  for (let n = lastQuoted.number + 1; n <= end; n++) {
+    const line = ctx.doc.line(n)
+    // 重新出现 `>` 或遇到空行:lazy 连续段结束
+    if (/^[ \t]*>/.test(line.text) || !/\S/.test(line.text)) break
+    start ??= line
+    stop = line
+  }
+  if (!start || !stop) return
+  addLine(ctx, start.from, 'cm-md-block-pair cm-md-quote-body')
+  addLine(ctx, start.from, 'cm-md-para-trim-top')
+  const next = quote.nextSibling
+  if (!next || blockKindOf(ctx, next) !== null) {
+    addLine(ctx, stop.from, 'cm-md-para-trim-bottom')
+  }
 }
 
 /** 从 pos 起吞掉连续空格(隐藏 "# " 时必须连同后随空格,否则残留可见空隙) */

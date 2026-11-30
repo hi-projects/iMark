@@ -230,25 +230,54 @@ const mathPreviewPlugin = ViewPlugin.fromClass(
       this.rendered = { tex: hit.tex, display: hit.display }
     }
 
-    /** 优先放右侧;右边放不下放下方,下方也放不下放上方 */
+    /**
+     * 优先放右侧;右边放不下放下方,再放上方 / 左侧。
+     *
+     * 关键是**不能压住源码**:多行公式的源码行往往铺满正文栏,右侧放不下、上下
+     * 又不够高时,旧实现会把卡片 clamp 进编辑区左上角,正好盖住正在编辑的源码。
+     * 四个方向都放不下、或者无论如何都会与源码相交时,宁可不显示预览。
+     */
     private place(hit: MathHit): void {
       const box = sourceBox(this.view, hit)
       if (!box) return
       const pane = this.view.dom.getBoundingClientRect()
       // 公式已经滚出编辑区(或本来就在视口外):没有参照物,不显示
-      if (box.bottom < pane.top || box.top > pane.bottom) return
+      if (box.bottom < pane.top || box.top > pane.bottom) {
+        this.el.style.display = 'none'
+        return
+      }
 
       const w = this.el.offsetWidth
       const h = this.el.offsetHeight
-      let x = box.right + GAP
-      let y = box.top
-      if (x + w > pane.right - EDGE) {
-        x = clamp(box.left, pane.left + EDGE, Math.max(pane.left + EDGE, pane.right - EDGE - w))
+      const minX = pane.left + EDGE
+      const maxX = Math.max(minX, pane.right - EDGE - w)
+      const minY = pane.top + EDGE
+      const maxY = Math.max(minY, pane.bottom - EDGE - h)
+      const clampX = (x: number): number => clamp(x, minX, maxX)
+      const clampY = (y: number): number => clamp(y, minY, maxY)
+
+      let x: number | null = null
+      let y: number | null = null
+      if (box.right + GAP + w <= pane.right - EDGE) {
+        // 右侧:与源码只可能在水平方向相邻,纵向随便夹
+        x = box.right + GAP
+        y = clampY(box.top)
+      } else if (box.bottom + GAP + h <= pane.bottom - EDGE) {
+        x = clampX(box.left)
         y = box.bottom + GAP
-        if (y + h > pane.bottom - EDGE) y = box.top - GAP - h
+      } else if (box.top - GAP - h >= pane.top + EDGE) {
+        x = clampX(box.left)
+        y = box.top - GAP - h
+      } else if (box.left - GAP - w >= pane.left + EDGE) {
+        x = box.left - GAP - w
+        y = clampY(box.top)
       }
-      x = clamp(x, pane.left + EDGE, Math.max(pane.left + EDGE, pane.right - EDGE - w))
-      y = clamp(y, pane.top + EDGE, Math.max(pane.top + EDGE, pane.bottom - EDGE - h))
+      if (x === null || y === null) {
+        // 四个方向都没有不压住源码的位置:让源码保持完整可见更重要
+        this.el.style.display = 'none'
+        this.el.style.visibility = 'hidden'
+        return
+      }
       this.el.style.left = `${Math.round(x)}px`
       this.el.style.top = `${Math.round(y)}px`
       /*
