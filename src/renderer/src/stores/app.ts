@@ -16,7 +16,10 @@ export const THEME_LABELS: Record<Theme, string> = {
 /** 大纲条目:标题级别 + 纯文本 + 文档位置 */
 export interface OutlineItem {
   level: number
+  /** 纯文本(工具提示用;行内公式只留内容,不留 `$`) */
   text: string
+  /** 行内渲染后的 HTML(侧栏显示公式 / 加粗等,与编辑区一致) */
+  html: string
   /** 标题在文档中的起始偏移(用于跳转与激活判定) */
   from: number
   line: number

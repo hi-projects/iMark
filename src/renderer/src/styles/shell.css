@@ -460,6 +460,11 @@ body.pane-resizing * {
   border-left: 2px solid transparent;
 }
 
+/* 大纲标题里的行内公式 / 强调:跟标题同字号,别把行高撑起来 */
+.outline-item .katex {
+  font-size: 1em;
+}
+
 .outline-item:hover {
   background: var(--bg-toolbar-btn-hover);
   color: var(--text-primary);

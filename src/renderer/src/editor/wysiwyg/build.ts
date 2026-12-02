@@ -1475,24 +1475,34 @@ export class WysiwygPlugin {
           if (!node || node.parent?.name !== 'Document') return false
           return blockKindOf(ctx, node) !== null
         }
-        const blank = (n: number): boolean =>
-          n < 1 || n > state.doc.lines || !/\S/.test(state.doc.line(n).text)
         let above = line.number - 1
-        while (above >= 1 && blank(above)) above -= 1
+        while (above >= 1 && !/\S/.test(state.doc.line(above).text)) above -= 1
         let below = line.number + 1
-        while (below <= state.doc.lines && blank(below)) below += 1
+        while (below <= state.doc.lines && !/\S/.test(state.doc.line(below).text)) below += 1
         /*
-         * 段首 / 段尾的判断必须和 trimParagraphEdge 一样**看紧邻的那一行**:
-         * 只有紧邻是空行(或文首/文末)才是这一侧的段落边缘。只看「最近的内容
-         * 块」会多裁:空段落下面直接贴着正文时,敲进第一个字后它并不是段尾,
-         * 裁切被摘掉,行盒突然长高半档,下面内容整片往下跳。
+         * 空段落以后会变成一条**普通段落**（styleParagraphTrim 对段落首末行
+         * 总是裁边，与中间隔几条空行无关），所以按「最近的内容块」裁两侧。
+         *
+         * 例外:紧邻的那一行已经是正文且没有空行隔开时,敲进字会和它并成
+         * 同一段 —— 这一侧就成了段中续行,不能裁。否则空着时多裁一侧,
+         * 输入第一个字后行盒突然变高,整篇会跳一截。
          */
+        const adjacentBody = (dir: 1 | -1): boolean => {
+          const n = line.number + dir
+          if (n < 1 || n > state.doc.lines) return false
+          const target = state.doc.line(n)
+          if (!/\S/.test(target.text)) return false
+          const kind = ctx.blockKindAt(target.from)
+          // 引用里的 lazy continuation(行首没有 `>`)也按正文算
+          return kind === 'body' || (kind === 'quote' && !/^[ \t]*>/.test(target.text))
+        }
         const top =
-          blank(line.number - 1) && (above < 1 || pairedBlockAt(state.doc.line(above).from))
+          (above < 1 || pairedBlockAt(state.doc.line(above).from)) && !adjacentBody(-1)
         // 文末(new paragraph 后面什么都没有)也按正文裁下侧,与规则里一致:
         // 回车在文末起的新段,空着时和敲进字后行盒一样高。
         const bottom =
-          blank(line.number + 1) && (below > state.doc.lines || pairedBlockAt(state.doc.line(below).from))
+          (below > state.doc.lines || pairedBlockAt(state.doc.line(below).from)) &&
+          !adjacentBody(1)
         return [top ? 'cm-md-para-trim-top' : '', bottom ? 'cm-md-para-trim-bottom' : '']
           .filter(Boolean)
           .join(' ')

@@ -54,6 +54,17 @@ const TALL = [
   '$$'
 ].join('\n')
 
+/**
+ * 单行但很长的公式:开了自动换行后,一条源码行会折成好几行显示。
+ * 预览如果只按「行首 / 行尾」两个坐标量源码宽度,会以为右侧是空的,
+ * 卡片正好盖住中间那几行折行后的源码。
+ */
+const WRAPPED = [
+  '$$',
+  'L_{t-1} =\\mathbb{E}_{\\mathbf{x}_0 \\sim q(\\mathbf{x}_0), \\mathbf{x}_t \\sim q(\\mathbf{x}_t|\\mathbf{x}_0)} \\left[ \\frac{1}{2\\sigma_t^2} \\| \\tilde{\\boldsymbol{\\mu}}_t(\\mathbf{x}_t, \\mathbf{x}_0) - \\boldsymbol{\\mu}_\\theta(\\mathbf{x}_t, t) \\|^2 \\right] + C',
+  '$$'
+].join('\n')
+
 async function main(): Promise<void> {
   await app.whenReady()
   ;(dialog as unknown as { showSaveDialog: unknown }).showSaveDialog = async () => ({
@@ -68,7 +79,7 @@ async function main(): Promise<void> {
   const note = join(vault, '笔记.md')
   await rm(vault, { recursive: true, force: true })
   await mkdir(vault, { recursive: true })
-  await writeFile(note, [SHORT, '', TALL, ''].join('\n'), 'utf8')
+  await writeFile(note, [SHORT, '', TALL, '', WRAPPED, ''].join('\n'), 'utf8')
   await writeFile(
     join(ud, 'settings.json'),
     JSON.stringify(
@@ -94,7 +105,9 @@ async function main(): Promise<void> {
   const settings = await loadSettings()
   await initExtensions({ appVersion: APP_VERSION })
   const win: BrowserWindow = createMainWindow(settings)
-  win.setContentSize(1000, 700)
+  // 宽一点的编辑区:长公式只折成两行,末行很短 —— 旧实现会误判右侧有空,
+  // 正好把预览放到首行源码上(用户截图里的形态)
+  win.setContentSize(1500, 800)
   const wc = win.webContents
   await new Promise<void>(r => wc.once('did-finish-load', () => r()))
   await sleep(1800)
@@ -110,16 +123,32 @@ async function main(): Promise<void> {
     source: { left: number; top: number; right: number; bottom: number } | null
     preview: { left: number; top: number; right: number; bottom: number } | null
     previewShown: boolean
+    /** 预览与任意一段源码文字矩形相交 */
     overlap: boolean
+    /** 源码按「每个折行后的文字片段」量出来的矩形个数 */
+    sourceRects: number
   }
   const measure = (): Promise<Placement> =>
     evalJs<Placement>(`
       (() => {
-        const lines = [...document.querySelectorAll('.cm-md-math-src-line')]
+        /*
+         * 按文字片段量源码,而不是按 .cm-md-math-src-line 的盒子量:开了自动
+         * 换行后,一条源码行会折成好几段,行首 / 行尾两个点在首尾两段上,
+         * 中间更宽的那几段会被漏掉 —— 预览正好能压上去。
+         */
+        const rects = []
+        for (const el of document.querySelectorAll('.cm-md-math-src-line')) {
+          const range = document.createRange()
+          range.selectNodeContents(el)
+          for (const r of range.getClientRects()) {
+            if (r.width > 0 && r.height > 0) {
+              rects.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom })
+            }
+          }
+        }
         let source = null
-        for (const el of lines) {
-          const r = el.getBoundingClientRect()
-          if (!source) source = { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+        for (const r of rects) {
+          if (!source) source = { ...r }
           else {
             source.left = Math.min(source.left, r.left)
             source.top = Math.min(source.top, r.top)
@@ -134,15 +163,16 @@ async function main(): Promise<void> {
           const r = el.getBoundingClientRect()
           preview = { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
         }
-        const overlap = !!(source && preview &&
-          source.left < preview.right && source.right > preview.left &&
-          source.top < preview.bottom && source.bottom > preview.top)
-        return { source, preview, previewShown: shown, overlap }
+        const overlap = !!(preview && rects.some(s =>
+          s.left < preview.right && s.right > preview.left &&
+          s.top < preview.bottom && s.bottom > preview.top))
+        return { source, preview, previewShown: shown, overlap, sourceRects: rects.length }
       })()`)
 
   const doc = await evalJs<string>(`${view}.state.doc.toString()`)
   const tallStart = doc.indexOf(TALL)
   const shortStart = doc.indexOf('$a+b$')
+  const wrappedStart = doc.indexOf(WRAPPED)
 
   // ---------- A 又高又宽的多行公式 ----------
   console.log('\n【A】又高又宽的多行公式源码')
@@ -162,6 +192,18 @@ async function main(): Promise<void> {
   const short = await measure()
   console.log(`     [实测] ${JSON.stringify(short)}`)
   check('短公式预览正常显示', short.previewShown, JSON.stringify(short))
+
+  // ---------- C 单行但自动换行折成多行的长公式 ----------
+  console.log('\n【C】自动换行折成多行的长公式源码')
+  await setHead(wrappedStart + 5)
+  const wrapped = await measure()
+  console.log(`     [实测] ${JSON.stringify(wrapped)}`)
+  check('源码确实折成多段', wrapped.sourceRects > 1, JSON.stringify(wrapped))
+  check(
+    '预览要么隐藏,要么不压住任何一段源码文字',
+    !wrapped.previewShown || !wrapped.overlap,
+    JSON.stringify(wrapped)
+  )
 
   console.log(`\n${pass} 通过,${fail} 失败\n`)
   app.exit(fail === 0 ? 0 : 1)

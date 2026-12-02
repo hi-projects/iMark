@@ -2,13 +2,16 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import { EditorSelection, type EditorState } from '@codemirror/state'
 import { EditorView, ViewPlugin } from '@codemirror/view'
 import { findConflictBlocks } from './conflict'
+import { renderHeadingInline } from './wysiwyg/inline'
 import { activeTab, appStore, type OutlineItem } from '../stores/app'
 
-/** 去掉行内标记,得到标题纯文本 */
+/** 去掉行内标记,得到标题纯文本(行内公式只留内容,侧栏另渲染) */
 function plainHeadingText(raw: string): string {
   return raw
     .replace(/^#{1,6}\s*/, '')
     .replace(/\s*#+\s*$/, '')
+    .replace(/\$\$([^$\n]+)\$\$/g, '$1')
+    .replace(/\$([^$\n]+)\$/g, '$1')
     .replace(/\*\*([^*]*)\*\*/g, '$1')
     .replace(/\*([^*]*)\*/g, '$1')
     .replace(/~~([^~]*)~~/g, '$1')
@@ -16,6 +19,11 @@ function plainHeadingText(raw: string): string {
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .trim()
+}
+
+/** 标题的行内源码:去掉 ATX 标记与行尾闭合标记 */
+function headingInlineSource(raw: string): string {
+  return raw.replace(/^#{1,6}\s*/, '').replace(/\s*#+\s*$/, '').trim()
 }
 
 /**
@@ -74,7 +82,14 @@ export function extractOutline(state: EditorState): OutlineItem[] {
       // SetextHeading 的 node 覆盖下划线行,只取首行文本;ATX 首行即整行
       const line = state.doc.lineAt(node.from)
       const text = plainHeadingText(line.text)
-      items.push({ level, text: text || '(无标题文本)', from: node.from, line: line.number })
+      const source = headingInlineSource(line.text)
+      items.push({
+        level,
+        text: text || '(无标题文本)',
+        html: text ? renderHeadingInline(source) : '',
+        from: node.from,
+        line: line.number
+      })
     }
   })
   return items

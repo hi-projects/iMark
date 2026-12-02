@@ -1191,6 +1191,22 @@
 
 .cm-md-math-inline {
   padding: 0 2px;
+  /*
+   * 行内公式不能改变所在行的行盒高度。
+   *
+   * KaTeX 给 .katex 写的是 line-height: 1.2,而它的字号是 1.21em;在标题
+   * (line-height 1.4、字号 1.2727em)里算出来比正文行盒还高,渲染态切到
+   * 源码态时整行矮下去,后文跟着上下跳。
+   *
+   * 这里把行盒钉在「宿主字号」上:1em 由 widget 继承所在行的字号,`.katex`
+   * 再继承这个算好的像素值(不是重新按 1.21em 换算),行盒贡献始终等于一个
+   * 正文字号,小于等于外层行高,切源码态不再改变行高。
+   */
+  line-height: 1em;
+}
+
+.cm-md-math-inline .katex {
+  line-height: inherit;
 }
 
 /*

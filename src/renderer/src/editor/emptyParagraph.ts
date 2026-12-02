@@ -19,6 +19,14 @@ export const paragraphBreak = Annotation.define<boolean>()
 export const paragraphBreakAfter = Annotation.define<boolean>()
 
 /**
+ * 这是 Shift+回车(段内硬换行)的事务。
+ *
+ * 硬换行也会把光标留在一行空行(续行)上,但它属于上一段的内容,不是用户
+ * 想留下的空段落 —— 记下来会给续行挂上段间距和边界裁切,行盒跟着变。
+ */
+export const hardBreak = Annotation.define<boolean>()
+
+/**
  * 回车创建、还空着的段落行首位置(升序)。没有空段落时是空数组。
  *
  * 「回车 = 新段」在源码里补出来的新段是一条空行。光标停上去时靠
@@ -77,6 +85,28 @@ export const emptyParagraphsField = StateField.define<readonly number[]>({
       if (after.ranges.length === 1 && after.main.empty) {
         const line = tr.state.doc.lineAt(after.main.head)
         if (!/\S/.test(line.text)) add(line.from)
+      }
+    } else if (
+      /*
+       * 引用 / 列表的续写与退出交给 CodeMirror 的 markdown keymap,那些回车
+       * 事务没有 paragraphBreak 标注。退出引用时它会把光标留在一条空行上:
+       * 不记下来的话,光标一移开这条空行就被 collapseBlankRuns 收紧成结构
+       * 空行 —— 用户刚按回车看到的空行"消失了"。
+       *
+       * 只认普通输入事务:粘贴 / 拖放、输入法组合、Shift+回车(硬换行)以及
+       * 代码 / 公式块里的空行都不是用户想留下的空段落。
+       */
+      tr.docChanged &&
+      tr.isUserEvent('input') &&
+      !tr.isUserEvent('input.paste') &&
+      !tr.isUserEvent('input.drop') &&
+      !tr.isUserEvent('input.type.compose') &&
+      tr.annotation(hardBreak) !== true
+    ) {
+      const after = tr.state.selection
+      if (after.ranges.length === 1 && after.main.empty) {
+        const line = tr.state.doc.lineAt(after.main.head)
+        if (!/\S/.test(line.text) && !insideCodeLikeBlock(tr.state, line.from)) add(line.from)
       }
     }
     // 删除把光标所在行清空时,它又成了空段落(例如敲了 `-` 再删掉、

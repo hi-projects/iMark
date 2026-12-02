@@ -290,15 +290,60 @@ function quotedLines(ctx: RuleContext, quote: SyntaxNode): Line[] {
 }
 
 function styleQuotedLines(ctx: RuleContext, quote: SyntaxNode): Line | null {
-  let last: Line | null = null
-  for (const line of quotedLines(ctx, quote)) {
-    addLine(ctx, line.from, 'cm-md-quote')
-    // 引用块的首 / 末行按正文段落裁边:行盒与敲 `>` 之前一致,块外的配对间距才不会被半份行距撑大
-    trimParagraphEdge(ctx, line, quote)
-    last = line
-  }
+  const lines = quotedLines(ctx, quote)
+  styleQuoteLineEdges(ctx, quote, lines, true)
+  const last = lines[lines.length - 1] ?? null
   if (last) styleLazyQuoteLines(ctx, quote, last)
   return last
+}
+
+/**
+ * 紧邻的上一 / 下一行是不是**普通正文**且没有空行隔开。
+ *
+ * 空行上敲字时,如果下一行已经是正文,新输入的字会和它并成同一段;这一行
+ * 就是段中的续行,不该裁下侧。反之下一行是标题 / 列表 / 代码等独立块时,
+ * 输入的字自成一整段,两侧都要裁。空段落与引用行都用这条规则,行盒才会和
+ * 敲进字以后保持一致。
+ */
+function adjacentBodyLine(ctx: RuleContext, line: Line, dir: 1 | -1): boolean {
+  const n = line.number + dir
+  if (n < 1 || n > ctx.doc.lines) return false
+  const target = ctx.doc.line(n)
+  if (!/\S/.test(target.text)) return false
+  const kind = ctx.blockKindAt(target.from)
+  // 引用里的 lazy continuation(行首没有 `>`)也按正文算:它可能在 Blockquote 里
+  return kind === 'body' || (kind === 'quote' && !/^[ \t]*>/.test(target.text))
+}
+
+/**
+ * 引用的首 / 末行就是**块的边缘**,和普通段落一样:相邻顶层块参与配对时裁掉
+ * 半份行距。裸 `>`(还没补空格)也走这里 —— 它按正文显示,但行盒必须和敲成
+ * 引用以后一致,否则补空格的瞬间会跳。
+ *
+ * 例外:紧邻的是同一段里会并进来的正文(见 adjacentBodyLine)时不裁那一侧。
+ */
+function styleQuoteLineEdges(
+  ctx: RuleContext,
+  quote: SyntaxNode,
+  lines: Line[],
+  quoteClass: boolean
+): void {
+  const prevPaired = !quote.prevSibling || blockKindOf(ctx, quote.prevSibling) !== null
+  const nextPaired = !quote.nextSibling || blockKindOf(ctx, quote.nextSibling) !== null
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    if (quoteClass) addLine(ctx, line.from, 'cm-md-quote')
+    if (i === 0 && prevPaired && !adjacentBodyLine(ctx, line, -1)) {
+      addLine(ctx, line.from, 'cm-md-para-trim-top')
+    }
+    if (i === lines.length - 1 && nextPaired && !adjacentBodyLine(ctx, line, 1)) {
+      addLine(ctx, line.from, 'cm-md-para-trim-bottom')
+    }
+    // 中间行(以及引用内部被空 `>` 行隔开的段落边缘)仍按原来的邻行规则处理
+    if (i > 0 && i < lines.length - 1) {
+      trimParagraphEdge(ctx, line, quoteClass ? quote : undefined)
+    }
+  }
 }
 
 /**
@@ -1429,9 +1474,9 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
     case 'Blockquote': {
       // 嵌套引用由最外层一次性覆盖所有行
       if (node.node.parent?.name === 'Blockquote') return
-      // 裸 `>` 先按普通文本显示(见 quoteOpened):行盒也按正文段落裁边,敲 `>` 时下面的正文不跳
+      // 裸 `>` 先按普通文本显示(见 quoteOpened):行盒按块边缘裁边,敲 `>` 时下面的正文不跳
       if (!quoteOpened(ctx.doc, node.node)) {
-        for (const line of quotedLines(ctx, node.node)) trimParagraphEdge(ctx, line)
+        styleQuoteLineEdges(ctx, node.node, quotedLines(ctx, node.node), false)
         return
       }
       const lastQuoted = styleQuotedLines(ctx, node.node)

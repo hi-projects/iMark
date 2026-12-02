@@ -6,7 +6,7 @@ import type { EditorView } from '@codemirror/view'
 import type { SyntaxNode } from '@lezer/common'
 import type { MenuCommandId } from '@shared/ipc-channels'
 import { getPendingFence } from './pendingFence'
-import { getEmptyParagraphs, paragraphBreak, paragraphBreakAfter } from './emptyParagraph'
+import { getEmptyParagraphs, hardBreak, paragraphBreak, paragraphBreakAfter } from './emptyParagraph'
 import { isImeComposing } from './ime'
 
 /**
@@ -443,11 +443,21 @@ export function insertParagraph(view: EditorView): boolean {
     })
     return true
   }
-  // 文档最前面回车(光标在第一行行首):和其它行首一样,两条新换行插在
-  // 光标前,新段是紧挨光标上面那条空行,光标留在原来那一行的行首 ——
-  // 标题 / 正文向下让出一行,光标仍贴着它,不会跳到新空行上。只补一条的话
-  // 源码里就是「空行 + 正文」,新段和正文贴在一起,看着成了段内换行。
-  if (pos === 0) return breakAt(view, pos, lb + lb, lb.length * 2)
+  /*
+   * 行首回车:在光标**上方**插入新空段落,并把光标放到新段落上(和 VSCode
+   * 等编辑器一致)。新段落与相邻内容之间都要留空行:
+   *   - 只在上面补一条时,用户在新行里输入的字会和下面原段落并成同一段,
+   *     原段落的行盒 / 配对间距随之改变,看起来"第二行往上跳";
+   *   - 新段落紧贴上一段时又会并进上一段。
+   * 上一行本来就是空行(或文首)时,上面那条空行已经在,只补下面一条。
+   */
+  if (pos === line.from) {
+    const prevBlank =
+      line.number === 1 || !/\S/.test(state.doc.line(line.number - 1).text)
+    return prevBlank
+      ? breakAt(view, pos, lb + lb, 0)
+      : breakAt(view, pos, lb + lb + lb, lb.length)
+  }
   // 段尾(下一行是空行或文末)/ 行中间:补一条空行,光标落到空行下面
   return selfEnding
     ? breakAt(view, pos, lb, lb.length)
@@ -968,7 +978,8 @@ export function insertHardBreak(view: EditorView): boolean {
     changes: { from: pos, insert },
     selection: EditorSelection.cursor(caret),
     scrollIntoView: true,
-    userEvent: 'input'
+    userEvent: 'input',
+    annotations: hardBreak.of(true)
   })
   return true
 }

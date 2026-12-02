@@ -47,7 +47,8 @@ function indent(level: number): string {
           :title="item.text"
           @click="jump(item)"
         >
-          {{ item.text }}
+          <span v-if="item.html" class="outline-title" v-html="item.html"></span>
+          <template v-else>{{ item.text }}</template>
         </div>
         <div v-if="outline.length === 0" class="outline-empty">暂无标题,使用 # 创建标题后显示大纲</div>
       </div>

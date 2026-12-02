@@ -136,22 +136,35 @@ async function main(): Promise<void> {
   await evalJs(`(() => { const v = ${view}; v.dispatch({ selection: { anchor: ${pos} } }); v.focus(); return true })()`)
   await sleep(350)
 
+  const quoteInfo = () =>
+    evalJs<Record<string, unknown>>(`
+      (() => {
+        const el = [...document.querySelectorAll('.cm-content .cm-line')]
+          .find(l => (l.textContent || '').trim().startsWith('>'))
+        if (!el) return null
+        const r = el.getBoundingClientRect()
+        return { cls: el.className, top: Math.round(r.top*100)/100, h: Math.round(r.height*100)/100, text: el.textContent }
+      })()`)
+
   await type('> ')
+  const quoteA = await quoteInfo()
   const afterSpace = await tail()
-  console.log(`\n【A】输入 > 空格后 ${JSON.stringify(afterSpace)}`)
+  console.log(`\n【A】输入 > 空格后 quote=${JSON.stringify(quoteA)} tail=${JSON.stringify(afterSpace)}`)
   check('下方正文带 quote-body 配对', afterSpace.cls.includes('cm-md-quote-body'), afterSpace.cls)
   check('下方正文带首末裁边', afterSpace.cls.includes('cm-md-para-trim-top') && afterSpace.cls.includes('cm-md-para-trim-bottom'), afterSpace.cls)
 
   await type('阿')
+  const quoteB = await quoteInfo()
   const afterFirst = await tail()
-  console.log(`【B】输入第一个字后 ${JSON.stringify(afterFirst)}`)
+  console.log(`【B】输入第一个字后 quote=${JSON.stringify(quoteB)} tail=${JSON.stringify(afterFirst)}`)
   check('class 不变', afterFirst.cls === afterSpace.cls, `${afterSpace.cls} → ${afterFirst.cls}`)
   check('行高不变', afterFirst.height === afterSpace.height, `${afterSpace.height} → ${afterFirst.height}`)
   check('位置不变', afterFirst.top === afterSpace.top, `${afterSpace.top} → ${afterFirst.top}`)
 
   await type('啊测试正文内容')
+  const quoteC = await quoteInfo()
   const afterMore = await tail()
-  console.log(`【C】继续输入后 ${JSON.stringify(afterMore)}`)
+  console.log(`【C】继续输入后 quote=${JSON.stringify(quoteC)} tail=${JSON.stringify(afterMore)}`)
   check('继续输入仍然不变', afterMore.cls === afterSpace.cls && afterMore.height === afterSpace.height && afterMore.top === afterSpace.top, `${JSON.stringify(afterSpace)} → ${JSON.stringify(afterMore)}`)
 
   console.log(`\n${pass} 通过,${fail} 失败\n`)

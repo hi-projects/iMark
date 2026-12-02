@@ -34,3 +34,11 @@ export function renderInline(text: string): string {
   if (list) return cellListHtml(list, item => md.renderInline(item))
   return md.renderInline(trimmed)
 }
+
+/**
+ * 标题的行内渲染(大纲侧栏用):与单元格共用同一套数学 / 行内标记规则,但不套
+ * 「单行列表」—— `# - 阿` 这种标题不该在大纲里画成一个圆点。
+ */
+export function renderHeadingInline(text: string): string {
+  return md.renderInline(text.trim())
+}

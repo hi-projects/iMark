@@ -89,7 +89,15 @@ async function main(): Promise<void> {
   const evalJs = <T>(code: string): Promise<T> => wc.executeJavaScript(code, true) as Promise<T>
   const view = `document.querySelector('.cm-content').cmTile.root.view`
 
-  const pos = await evalJs<number>(`${view}.state.doc.toString().indexOf('第二段')`)
+  const pos = await evalJs<number>(`
+    (() => {
+      const v = ${view}
+      const doc = v.state.doc
+      for (let n = 1; n <= doc.lines; n++) {
+        if (doc.line(n).text.includes('第二段')) return doc.line(n).to
+      }
+      return 0
+    })()`)
   const caret = async (): Promise<{ head: number; len: number }> =>
     evalJs(`(() => ({ head: ${view}.state.selection.main.head, len: ${view}.state.doc.length }))()`)
   const setCaret = async (): Promise<void> => {

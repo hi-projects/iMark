@@ -77,32 +77,61 @@ interface Box {
   bottom: number
 }
 
-/** 公式源码在屏幕上的包围盒;逐行取端点,多行公式才不会按最后一行(通常最短)算偏 */
+/**
+ * 一条文档行在屏幕上实际占到的文字矩形。
+ *
+ * 开了自动换行后,一条源码行会折成好几段。`coordsAtPos(line.from/to)` 只给出
+ * 首段起点和末段终点,中间更宽的那几段量不到 —— 预览会以为右侧空着,正好压
+ * 在折行后的源码上。这里用 Range 把每一段折行的文字矩形都取出来。
+ */
+function lineTextBoxes(view: EditorView, pos: number): Box[] {
+  const dom = view.domAtPos(pos)
+  const node = dom.node
+  const host = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement
+  const line = host?.closest('.cm-line')
+  if (!line) return []
+  const range = document.createRange()
+  range.selectNodeContents(line)
+  const out: Box[] = []
+  for (const r of Array.from(range.getClientRects())) {
+    if (r.width > 0 && r.height > 0) {
+      out.push({ left: r.left, right: r.right, top: r.top, bottom: r.bottom })
+    }
+  }
+  return out
+}
+
+/** 公式源码在屏幕上的包围盒;逐行、逐折行取文字矩形,多行公式才不会算偏 */
 function sourceBox(view: EditorView, hit: MathHit): Box | null {
   const doc = view.state.doc
   let left = Infinity
   let right = -Infinity
   let top = Infinity
   let bottom = -Infinity
-  const take = (a: Box | null, b: Box | null): void => {
-    if (!a) return
-    left = Math.min(left, a.left)
-    right = Math.max(right, b ? b.right : a.right)
-    top = Math.min(top, a.top)
-    bottom = Math.max(bottom, b ? b.bottom : a.bottom)
+  const expand = (b: Box): void => {
+    left = Math.min(left, b.left)
+    right = Math.max(right, b.right)
+    top = Math.min(top, b.top)
+    bottom = Math.max(bottom, b.bottom)
+  }
+  const fromEndpoints = (from: number, to: number): void => {
+    const a = view.coordsAtPos(from)
+    const b = view.coordsAtPos(to)
+    if (a) expand({ left: a.left, right: a.right, top: a.top, bottom: a.bottom })
+    if (b) expand({ left: b.left, right: b.right, top: b.top, bottom: b.bottom })
   }
   if (hit.display) {
-    // 块级公式可能跨多行:每一行都量一遍,最宽的那行决定右边界
+    // 块级公式可能跨多条源码行,每条源码行还可能折行:逐段量
     const first = doc.lineAt(hit.from).number
     const last = doc.lineAt(hit.to).number
     for (let n = first; n <= last; n++) {
       const line = doc.line(n)
-      const a = view.coordsAtPos(line.from)
-      const b = view.coordsAtPos(line.to)
-      take(a, b)
+      const boxes = lineTextBoxes(view, line.from)
+      if (boxes.length) boxes.forEach(expand)
+      else fromEndpoints(line.from, line.to)
     }
   } else {
-    take(view.coordsAtPos(hit.from), view.coordsAtPos(hit.to))
+    fromEndpoints(hit.from, hit.to)
   }
   if (!isFinite(left)) return null
   return { left, right, top, bottom }
