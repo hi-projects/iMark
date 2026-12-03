@@ -289,6 +289,59 @@ async function main(): Promise<void> {
     check('第二次 Delete:再收回一段', src === '阿\n', JSON.stringify(src))
   }
 
+  // ---------- 10. 用户报告:行首回车两次后再回到上一段行尾 Delete ----------
+
+  console.log('\n【10】两次回车建出空段落后再 Delete:一次只收回一段')
+  await loadDoc('**参数**\nTARGETS功能对照\n')
+  await setCaret((await docText()).indexOf('功能对照'))
+  await key('Enter')
+  await key('Enter')
+  {
+    const src = await docText()
+    check(
+      '两次回车后源码是「TARGETS + 分隔 + 空段落 + 分隔 + 功能对照」',
+      src === '**参数**\nTARGETS\n\n\n\n功能对照\n',
+      JSON.stringify(src)
+    )
+  }
+  await setCaret('**参数**\nTARGETS'.length) // TARGETS 行尾
+  await key('Delete')
+  {
+    const src = await docText()
+    const caret = await caretInfo()
+    check('第一次 Delete 只收回空段落,不并掉后面的正文', src === '**参数**\nTARGETS\n\n功能对照\n', JSON.stringify(src))
+    check(
+      '光标留在 TARGETS 行尾',
+      caret.text === 'TARGETS' && caret.head === src.indexOf('功能对照') - 2,
+      JSON.stringify(caret)
+    )
+  }
+  await key('Delete')
+  {
+    const src = await docText()
+    check('第二次 Delete 才把下一段正文并上来', src === '**参数**\nTARGETS功能对照\n', JSON.stringify(src))
+  }
+
+  // ---------- 11. 多次行首回车:Delete 仍然一次只收回一段 ----------
+
+  console.log('\n【11】多次行首回车后 Delete:一次只收回一段')
+  await loadDoc('TARGETS功能对照\n')
+  await setCaret(7) // TARGETS 与 功能对照 之间
+  await key('Enter') // 断成两行
+  await key('Enter') // 上方一条空段落
+  await key('Enter') // 上方两条空段落
+  {
+    const src = await docText()
+    check('三次回车后是两条空段落 + 正文', src === 'TARGETS\n\n\n\n\n\n功能对照\n', JSON.stringify(src))
+  }
+  await setCaret(7) // TARGETS 行尾
+  await key('Delete')
+  check('第一次 Delete:只收一段', (await docText()) === 'TARGETS\n\n\n\n功能对照\n', JSON.stringify(await docText()))
+  await key('Delete')
+  check('第二次 Delete:再收一段', (await docText()) === 'TARGETS\n\n功能对照\n', JSON.stringify(await docText()))
+  await key('Delete')
+  check('第三次 Delete:才并下一段正文', (await docText()) === 'TARGETS功能对照\n', JSON.stringify(await docText()))
+
   console.log(`\n结果:${pass} 通过,${fail} 失败\n`)
   app.exit(fail === 0 ? 0 : 1)
 }

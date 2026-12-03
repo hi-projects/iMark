@@ -444,19 +444,23 @@ export function insertParagraph(view: EditorView): boolean {
     return true
   }
   /*
-   * 行首回车:在光标**上方**插入新空段落,并把光标放到新段落上(和 VSCode
-   * 等编辑器一致)。新段落与相邻内容之间都要留空行:
+   * 行首回车:在光标**上方**插入新空段落,光标仍留在原行行首(和其它编辑器的
+   * 文本插入语义一致:回车插在光标处,光标落在换行之后)。新段落与相邻内容
+   * 之间都要留空行:
    *   - 只在上面补一条时,用户在新行里输入的字会和下面原段落并成同一段,
    *     原段落的行盒 / 配对间距随之改变,看起来"第二行往上跳";
    *   - 新段落紧贴上一段时又会并进上一段。
    * 上一行本来就是空行(或文首)时,上面那条空行已经在,只补下面一条。
+   *
+   * 光标必须落到原行行首(两条/三条换行的末尾),不能停在第一条换行后面 ——
+   * 那会落到新插入的空段落上,屏幕上光标从原行跳到了上方空行,像是位置错了。
    */
   if (pos === line.from) {
     const prevBlank =
       line.number === 1 || !/\S/.test(state.doc.line(line.number - 1).text)
     return prevBlank
-      ? breakAt(view, pos, lb + lb, 0)
-      : breakAt(view, pos, lb + lb + lb, lb.length)
+      ? breakAt(view, pos, lb + lb, lb.length * 2)
+      : breakAt(view, pos, lb + lb + lb, lb.length * 3)
   }
   // 段尾(下一行是空行或文末)/ 行中间:补一条空行,光标落到空行下面
   return selfEnding
@@ -902,6 +906,29 @@ export function deleteParagraphBreakForward(view: EditorView): boolean {
   // 跳过段落分隔空行,找下一块
   let n = line.number + 1
   while (n <= state.doc.lines && !/\S/.test(state.doc.line(n).text)) n++
+
+  /*
+   * 光标行和下一块正文之间如果夹着回车建出的空段落,Delete 只收回这一段
+   * (一次一段,与行首退格对称),不能跳过它把后面的正文一次并上来。
+   * 源码形如 `A ¶ ⟨空段⟩ ¶ B`:空段落记录在中间那条空行上,删掉它和下面
+   * 一条分隔空行即可回到 `A ¶ B`,光标仍停在 A 行尾。
+   */
+  if (n <= state.doc.lines) {
+    const nextContentPos = state.doc.line(n).from
+    const emptyPara = getEmptyParagraphs(state).find(p => p > line.to && p < nextContentPos)
+    if (emptyPara !== undefined) {
+      const end = emptyPara + state.lineBreak.length * 2
+      if (end <= nextContentPos) {
+        view.dispatch({
+          changes: { from: emptyPara, to: end },
+          selection: EditorSelection.cursor(line.to),
+          scrollIntoView: true,
+          userEvent: 'delete'
+        })
+        return true
+      }
+    }
+  }
 
   if (n <= state.doc.lines) {
     const next = state.doc.line(n)

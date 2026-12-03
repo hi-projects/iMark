@@ -84,9 +84,32 @@ function htmlTable(html: string): ClipboardTable | null {
   return cells.length > 0 ? { cells, aligns } : null
 }
 
+/**
+ * 纯文本像不像一块表格数据。
+ *
+ * 表格数据(Excel / 表格软件)的**每一行**都由制表符分列。整篇文档里只要有
+ * 一行不带制表符的非空内容,它就是正文而不是表格 —— 否则从别处复制一篇
+ * 带几行 Excel 粘贴痕迹(tab)的笔记,会把整篇文章铺成一张三列表:
+ * 每一行都成了一行表格,正文全挤在第一格。
+ *
+ * 单行多列(复制一行表格数据)仍按表格处理;单列表格本来就不带 tab,走不到这里。
+ */
+function looksLikeGrid(raw: string): boolean {
+  const lines = raw.replace(/\r\n?/g, '\n').split('\n')
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  const filled = lines.filter(line => line.trim() !== '')
+  if (filled.length === 0) return false
+  if (!filled.every(line => line.includes('\t'))) return false
+  // 每一行都以 tab 开头 = 整段 tab 缩进(代码)。表格不会整列首格都是空的。
+  if (filled.every(line => line.startsWith('\t'))) return false
+  const multiCell = filled.filter(line => line.split('\t').length > 1).length
+  // 多行时至少两行是多列:整段 tab 缩进的代码(每行一个前导 tab)不算表格
+  return filled.length === 1 ? multiCell === 1 : multiCell >= 2
+}
+
 /** 纯文本 TSV → 网格(没有对齐信息) */
 function tsvTable(raw: string): ClipboardTable | null {
-  if (!raw.includes('\t')) return null
+  if (!looksLikeGrid(raw)) return null
   const cells = parseClipboardGrid(raw)
   return cells && cells.length > 0 ? { cells, aligns: [] } : null
 }

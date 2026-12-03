@@ -176,6 +176,36 @@ function isCompositionChange(update: ViewUpdate): boolean {
 }
 
 /**
+ * 丢掉「组合已断、浏览器却把上屏文字再当普通输入插一遍」的那一次提交。
+ *
+ * 症状(用户报告):选中行内代码 `JointState` 从后往前拖到空格,输入法打「该」,
+ * 结果变成「`该该…」。机制是浏览器在组合中途单方面结束了组合却没有派发
+ * compositionend(CM 仍停在组合中),随后把已经进文档的预编辑文字当作一次
+ * `insertText` 再插一遍。
+ *
+ * 判据必须同时成立,避免误伤正常输入:
+ *   - beforeinput 是 `insertText` 且 isComposing=false(浏览器说这不是组合输入);
+ *   - CM 仍认为在组合中(inputState.composing >= 0)。正常上屏会先发
+ *     compositionend 把 composing 归 -1,走到这里说明浏览器单方面掐断了组合;
+ *   - 光标是空的,且光标前紧邻的文字与这次要插的完全相同(确实是重复)。
+ *
+ * 只拦这一种「完全重复」的形状;文字不同就放行,宁可多一个字也不吞真实输入。
+ */
+function dropBrokenCompositionCommit(event: InputEvent, view: EditorView): boolean {
+  if (event.inputType !== 'insertText' || event.isComposing) return false
+  const input = (view as unknown as { inputState?: { composing?: number } }).inputState
+  if (!input || typeof input.composing !== 'number' || input.composing < 0) return false
+  const data = event.data
+  if (!data) return false
+  const sel = view.state.selection.main
+  if (!sel.empty) return false
+  if (view.state.sliceDoc(sel.head - data.length, sel.head) !== data) return false
+  event.preventDefault()
+  view.plugin(wysiwygViewPlugin)?.finishBrokenComposition()
+  return true
+}
+
+/**
  * 点击是不是落在「文件最后一行下方」的空白里。
  *
  * 只有文档末尾真的在视口里时才算 —— 长文档滚到中间时,下方的空白是还没滚到
@@ -618,6 +648,38 @@ export class WysiwygPlugin {
   }
 
   /**
+   * 渲染态行内代码的定界反引号是隐藏的。指针拖选到代码内容的两端时,把选区
+   * 扩到整段行内代码(含两个反引号),否则替换后源码里会剩一个没闭合的反引号。
+   *
+   * 只在端点**贴着内容边界**时扩(等于内容起点 / 内容终点),端点落在内容
+   * 中间的部分选择不动 —— 那是在选代码里的几个字。
+   */
+  private snapInlineCodeBoundary(
+    state: EditorState,
+    range: { from: number; to: number; anchor: number; head: number }
+  ): { anchor: number; head: number } | null {
+    if (!this.pinRendered) return null
+    const codeAt = (pos: number, bias: 1 | -1): SyntaxNode | null => {
+      let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, bias)
+      while (node) {
+        if (node.name === 'InlineCode') return node
+        node = node.parent
+      }
+      return null
+    }
+    let from = range.from
+    let to = range.to
+    const left = codeAt(from, 1)
+    const first = left?.firstChild
+    if (left && first && first.to > first.from && from <= first.to) from = left.from
+    const right = codeAt(to, -1)
+    const last = right?.lastChild
+    if (right && last && last.to > last.from && to >= last.from) to = right.to
+    if (from === range.from && to === range.to) return null
+    return range.head >= range.anchor ? { anchor: from, head: to } : { anchor: to, head: from }
+  }
+
+  /**
    * 指针选区不要把「只有结构空行」当成可见选区。
    *
    * 从下一段行首往上拖时,端点会先落进两段之间的空行;那段在源码里只是一条
@@ -671,6 +733,17 @@ export class WysiwygPlugin {
     if (this.selectionInsideBlock(state, range)) {
       dbg.result = 'inside-block'
       return null
+    }
+    /*
+     * 指针拖选渲染态的行内代码时,端点常常落在不可见的反引号后面(屏幕上看只是
+     * 选中了代码文字)。替换选区时那个没被选中的反引号会留下来,在正文里变成
+     * 一个孤零零的未闭合反引号。端点贴在代码内容的两端时,把定界反引号一起
+     * 纳入选区(端点落在内容中间则保持用户的部分选择)。
+     */
+    const codeSnap = this.snapInlineCodeBoundary(state, range)
+    if (codeSnap) {
+      dbg.result = 'inline-code'
+      return finish(codeSnap)
     }
     if (this.selectionCoversWidget(range)) {
       dbg.result = 'covers-widget'
@@ -1172,6 +1245,22 @@ export class WysiwygPlugin {
     }, 0)
   }
 
+  /**
+   * 组合被浏览器中途掐断(compositionend 丢失),并且它已经把上屏文字当普通
+   * 输入提交过一次:收掉组合态,并补一次重建让装饰回到新文档上。
+   * 文档里已经有预编辑文字,这次被拦下的插入不会丢内容(见 dropBrokenCompositionCommit)。
+   */
+  finishBrokenComposition(): void {
+    clearImeComposition()
+    this.endComposition()
+    this.pendingRetry = true
+    try {
+      this.view.dispatch({})
+    } catch {
+      /* 视图已销毁 */
+    }
+  }
+
   /** 编辑器失焦:组合不可能还活着,把可能丢失的 compositionend 补上 */
   onEditorBlur(): void {
     if (!this.composing && !this.view.composing) return
@@ -1612,6 +1701,10 @@ export const wysiwygViewPlugin = ViewPlugin.fromClass(WysiwygPlugin, {
       return p ? p.atomicSet : Decoration.none
     }),
   eventHandlers: {
+    // 组合被浏览器掐断后,重复提交的上屏文字要拦下来(见 dropBrokenCompositionCommit)
+    beforeinput(event, view) {
+      return dropBrokenCompositionCommit(event, view)
+    },
     compositionstart(_event, view) {
       view.plugin(wysiwygViewPlugin)?.onCompositionStart()
       return false

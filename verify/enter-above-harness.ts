@@ -5,8 +5,8 @@
  * 上面那行输入时,两段会并成同一段 —— 原段落的行盒 / 配对间距随之变化,
  * 看起来像「第二行的字往上跳」。
  *
- *   A 文档首行行首回车:光标落在新空段落上,原段落下面隔着一条空行;
- *   B 直接在新段落输入:原来的字位置 / 行高 / class 完全不变;
+ *   A 文档首行行首回车:光标留在原行行首,新空段落出现在它上方;
+ *   B 移到新段落输入:原来的字位置 / 行高 / class 完全不变;
  *   C 段前已有内容时:上方也保留一条空行,原段落不受影响。
  *
  * 跑法(先 `npx electron-vite build`):
@@ -144,11 +144,12 @@ async function main(): Promise<void> {
   const afterEnter = await state()
   const original = await lastAbox()
   console.log(`     ${JSON.stringify(afterEnter)} 原段落=${JSON.stringify(original)}`)
-  check('光标落在新的空段落上', afterEnter.headLine === 1 && afterEnter.head === 0, `line ${afterEnter.headLine} head ${afterEnter.head}`)
+  check('光标留在原行行首', afterEnter.headLine === 3 && afterEnter.head === 2, `line ${afterEnter.headLine} head ${afterEnter.head}`)
   check('新段落与原文之间有一条空行', afterEnter.doc.startsWith('\n\n阿'), JSON.stringify(afterEnter.doc))
 
-  // ---------- B 直接输入 ----------
-  console.log('\n【B】直接在新段落输入')
+  // ---------- B 移到新段落输入 ----------
+  console.log('\n【B】移到新段落输入')
+  await setCaret(1)
   await type('阿')
   const afterType = await state()
   const originalAfter = await lastAbox()
@@ -169,7 +170,7 @@ async function main(): Promise<void> {
   const cEnter = await state()
   const cOriginal = await lastAbox()
   console.log(`     ${JSON.stringify(cEnter)} 原段落=${JSON.stringify(cOriginal)}`)
-  check('光标落在新空段落上', cEnter.headLine === 3, `line ${cEnter.headLine}`)
+  check('光标留在原行行首', cEnter.headLine === 5, `line ${cEnter.headLine}`)
   {
     const lines = cEnter.doc.split('\n')
     check(
@@ -178,6 +179,7 @@ async function main(): Promise<void> {
       JSON.stringify(lines.slice(0, 6))
     )
   }
+  await setCaret(3)
   await type('阿')
   const cAfter = await lastAbox()
   console.log(`     输入后原段落=${JSON.stringify(cAfter)}`)

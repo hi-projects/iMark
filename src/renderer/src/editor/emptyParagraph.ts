@@ -64,10 +64,15 @@ export const emptyParagraphsField = StateField.define<readonly number[]>({
         // 光标落在空行上:这是刚起的新空段落
         if (!/\S/.test(line.text)) add(line.from)
         // 在块 / 段的行首回车:光标按普通编辑器的习惯留在原来那一行的行首,
-        // 新段是它上面那条空行 —— 两条新换行插在光标前,光标没落上去也得记下来。
+        // 新段是它上面那条空行 —— 换行插在光标前,光标没落上去也得记下来。
         // 不记的话它会被当成结构空行收紧成块间距,点击又被重定向到上一块,
         // 新段看着在那儿却点不进去(见 rules 的 collapseBlankRuns /
         // markHeadingSpaceBefore 与 build 的 gapLineClickAnchor)。
+        //
+        // 新空段落和光标行之间隔着一条**分隔空行**,所以空段落是光标上方第二条:
+        //   TARGETS / 空分隔 / 空段落 / 空分隔 / 功能对照(光标)
+        // 只记紧挨光标的那条会把分隔空行当成段落,用户往空段落里输入时反而
+        // 和下一段并成同一段。
         // 前提是回车前光标就在行首:段中回车会把一行断成两行,光标同样落在
         // 新一行的行首,但上面那条空行只是段落分隔 —— 记成空段落会把段间距
         // 撑成整行(并段后在接缝处回车就能撞上)。
@@ -77,7 +82,10 @@ export const emptyParagraphsField = StateField.define<readonly number[]>({
           before.main.head === tr.startState.doc.lineAt(before.main.head).from
         ) {
           const above = tr.state.doc.line(line.number - 1)
-          if (!/\S/.test(above.text)) add(above.from)
+          if (!/\S/.test(above.text)) {
+            const para = line.number > 2 ? tr.state.doc.line(line.number - 2) : null
+            add(para && !/\S/.test(para.text) ? para.from : above.from)
+          }
         }
       }
     } else if (tr.annotation(paragraphBreakAfter) === true) {
