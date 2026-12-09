@@ -72,11 +72,15 @@ const CJK_CHAR =
   /[぀-ヿ㐀-䶿一-鿿豈-﫿가-힯]/
 
 /**
- * 与中文之间要补空隙的符号:Unicode 的数学 / 货币 / 修饰 / 其他符号,
- * 外加 % # @ & *(这些在 Unicode 里算标点,但用户按「符号」来用)。
+ * 与中文 / 英文之间要补空隙的符号:Unicode 的数学 / 货币 / 修饰 / 其他符号,
+ * 外加 % # @ & * 与半角圆括号(用户按「符号」来用;括号夹在中文或英文里时,
+ * 没这点空隙看起来就粘在一起)。
  * 句读标点(，。！？、；：""''（）等)不在此列。
  */
-const SPACE_SYMBOL = /[\p{S}%#@&*％＃＠＆＊]/u
+const SPACE_SYMBOL = /[\p{S}%#@&*()％＃＠＆＊]/u
+
+/** 英文 / 数字:符号与它们之间同样补空隙(和中文一侧一致) */
+const LATIN_WORD_CHAR = /[A-Za-z0-9]/
 
 /** Markdown 标记节点(隐藏的 # / * / [ 等):不参与留白 */
 const MARK_NODE = /(?:Mark|HTMLTag|Escape)$/
@@ -115,10 +119,11 @@ function symbolGapDeco(cls: string): Decoration {
 }
 
 /**
- * 中文与符号之间补 1/8em 空隙(与 Chromium text-autospace 的宽度一致)。
+ * 符号与中文 / 英文之间补 1/8em 空隙(与 Chromium text-autospace 的宽度一致)。
  *
- * text-autospace 只处理汉字和拉丁字母 / 数字;`+`、`$`、`≈` 这类符号
- * 不会自动留白。这里在装饰层给相邻的符号字符挂 class,不改源码。
+ * text-autospace 只处理汉字和拉丁字母 / 数字;`+`、`$`、`≈`、`()` 这类符号
+ * 不会自动留白,英文与符号之间也没有。这里在装饰层给相邻的符号字符挂 class,
+ * 不改源码。
  */
 function addSymbolAutospace(
   state: EditorState,
@@ -133,19 +138,33 @@ function addSymbolAutospace(
     const left = text[i]!
     const right = text[i + 1]!
     if (left === '\n' || right === '\n') continue
-    const leftCjk = CJK_CHAR.test(left)
-    const rightCjk = CJK_CHAR.test(right)
-    if (leftCjk === rightCjk) continue
-    const symbol = leftCjk ? right : left
-    if (!SPACE_SYMBOL.test(symbol)) continue
-    const pos = from + i + (leftCjk ? 1 : 0)
+    const leftSym = SPACE_SYMBOL.test(left)
+    const rightSym = SPACE_SYMBOL.test(right)
+    // 只在「符号 ↔ 中文 / 英文」的边界补;两个符号之间、中文↔英文之间不补
+    if (leftSym === rightSym) continue
+    const other = leftSym ? right : left
+    if (!CJK_CHAR.test(other) && !LATIN_WORD_CHAR.test(other)) continue
+    const pos = from + i + (leftSym ? 0 : 1)
     if (inConflict(pos, pos + 1)) continue
     if (inNoAutospaceContext(state, pos)) continue
     ctx.decos.push({
       from: pos,
       to: pos + 1,
-      value: symbolGapDeco(leftCjk ? 'cm-md-symbol-gap-left' : 'cm-md-symbol-gap-right')
+      value: symbolGapDeco(leftSym ? 'cm-md-symbol-gap-right' : 'cm-md-symbol-gap-left')
     })
+  }
+  /*
+   * 半角括号在 Ubuntu 这类字体里比汉字下沉一截(字形本身的设计):正文里
+   * 单独把它们抬 0.08em,视觉上和汉字居中。只影响绘制,不改源码,也不参与
+   * 行高 / 光标位置的计算。代码块 / 公式 / 表格里的括号不动。
+   */
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!
+    if (ch !== '(' && ch !== ')') continue
+    const pos = from + i
+    if (inConflict(pos, pos + 1)) continue
+    if (inNoAutospaceContext(state, pos)) continue
+    ctx.decos.push({ from: pos, to: pos + 1, value: symbolGapDeco('cm-md-paren-align') })
   }
 }
 
@@ -1691,6 +1710,7 @@ export class WysiwygPlugin {
     }, 120)
   }
 }
+
 
 export const wysiwygViewPlugin = ViewPlugin.fromClass(WysiwygPlugin, {
   decorations: plugin => plugin.decorations,

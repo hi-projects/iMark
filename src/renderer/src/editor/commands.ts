@@ -1,7 +1,7 @@
 import { selectAll } from '@codemirror/commands'
 import { deleteMarkupBackward, insertNewlineContinueMarkup } from '@codemirror/lang-markdown'
 import { syntaxTree } from '@codemirror/language'
-import { EditorSelection, type ChangeSpec, type EditorState, type Line } from '@codemirror/state'
+import { EditorSelection, type ChangeSpec, type EditorState, type Line, type Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import type { SyntaxNode } from '@lezer/common'
 import type { MenuCommandId } from '@shared/ipc-channels'
@@ -242,6 +242,15 @@ export function deleteEmptyListMarkup(view: EditorView): boolean {
  * 空项连同标记往下挪一行,再按一次才退出。用户按回车的意图就是「退出」,
  * 所以这里把下移后的标记行直接清空,一次回车就回到列表后的空段落。
  */
+/** 从第 n 行起往下找第一条有内容的行(没有则 null) */
+function nextNonBlankLine(doc: Text, n: number): Line | null {
+  for (let i = n; i <= doc.lines; i++) {
+    const line = doc.line(i)
+    if (/\S/.test(line.text)) return line
+  }
+  return null
+}
+
 export function exitListOnEmptyItem(view: EditorView): boolean {
   if (isImeComposing()) return false
   const state = view.state
@@ -253,9 +262,53 @@ export function exitListOnEmptyItem(view: EditorView): boolean {
 
   const next = view.state
   const caretLine = next.doc.lineAt(next.selection.main.head)
+  /*
+   * 列表下面还有正文:退出后列表与正文之间只留一条空行。
+   *
+   * 默认命令退出空项时,原来那条空项会留成空行,列表和正文之间原有的分隔
+   * 空行也在 —— 两条都留下,屏幕上就是「按一次回车多出一行」(用户报告)。
+   * 这里把空项行和多余的分隔一起收掉,只保留紧贴正文的那一条空行,光标停在
+   * 上面;正文直接跟在空项下面(没有分隔)时,清掉标记就地当那条空行。
+   * 列表在文末(下面没有正文)仍走原来的逻辑:留一条分隔 + 光标所在的新段落。
+   */
+  const contentLine = nextNonBlankLine(next.doc, caretLine.number + 1)
+  const markerOnly = /^(?:[-+*]|\d{1,9}[.)])[ \t]*$/.test(caretLine.text)
+  if (contentLine) {
+    /*
+     * 列表下面还有内容:在列表和内容之间留出一条**新的空段落行**,光标放在
+     * 它上面。源码形如:
+     *
+     *   最后一项
+     *   (空行)
+     *   ▮        ← 新段落,待输入
+     *   (空行)
+     *   下面的内容
+     *
+     * 旧实现把光标放在列表与内容之间唯一那条分隔空行上;用户一输入,这条
+     * 空行被写成正文,源码就成了「列表项 + 单换行 + 正文」——正文被当成
+     * 列表项的懒续行,渲染出来还在列表里(用户报告)。
+     *
+     * 多留一条换行(这里共四条,n-1 与 n-2 都是分隔),输入后新段落与列表、
+     * 与下面的内容都隔着一行,任何 Markdown 解析器都不会把它并回列表。
+     */
+    let k = caretLine.number - 1
+    while (k >= 1 && !/\S/.test(next.doc.line(k).text)) k--
+    if (k >= 1) {
+      const prev = next.doc.line(k)
+      const lb = next.lineBreak
+      view.dispatch({
+        changes: { from: prev.to, to: contentLine.from, insert: lb.repeat(4) },
+        selection: { anchor: prev.to + lb.length * 2 },
+        scrollIntoView: true,
+        userEvent: 'delete',
+        annotations: paragraphBreakAfter.of(true)
+      })
+      return true
+    }
+  }
   // 默认命令把空项改成松散列表、标记还留在行上:清掉它,一次退出。
   // 上面已经补好了分隔空行,光标留在这一条空行上。
-  if (/^(?:[-+*]|\d{1,9}[.)])[ \t]*$/.test(caretLine.text)) {
+  if (markerOnly) {
     view.dispatch({
       changes: { from: caretLine.from, to: caretLine.to },
       selection: { anchor: caretLine.from },

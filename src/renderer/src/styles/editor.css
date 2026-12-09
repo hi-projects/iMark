@@ -224,6 +224,19 @@
   margin-right: 0.125em;
 }
 
+/*
+ * 半角括号的视觉对齐。
+ *
+ * Ubuntu 等字体里 `(` / `)` 的墨迹比汉字低一截(字形按拉丁基线设计),
+ * 夹在中文里看起来像掉了一行。只在绘制层抬高 0.08em,与汉字视觉居中;
+ * 用 position 而不是 vertical-align —— 后者会参与行盒计算,把行高撑大。
+ * 源码、光标位置、行高都不受影响。
+ */
+.cm-editor .cm-md-paren-align {
+  position: relative;
+  top: -0.08em;
+}
+
 /* ---------- 行内 HTML 白名单(services/inlineHtml) ---------- */
 /* 与 Markdown 写法重叠的标签已经复用上面的类,这里只补 Markdown 没有的几种 */
 .cm-md-html-u {

@@ -465,8 +465,16 @@ interface TableDomState {
     mirror?: TableEditRange
     /** 输入法组字进过这一格(决定"空内容别提交"的安全网) */
     touched?: boolean
-    /** 输入时把文字同步给镜像格的监听;releaseActive 时摘掉 */
-    onInput?: () => void
+    /** 输入时把文字同步给镜像格 / 刷新控件位置;releaseActive 时摘掉 */
+    onInput?: (event?: Event) => void
+    /**
+     * 这一格自己的撤销 / 重做栈(初始值 = 进入编辑时的已提交文本)。
+     *
+     * 格子里正在输入的文字还没写进文档,CM 的 history 里只有上一笔已提交的
+     * 编辑;Ctrl+Z 若不在这里接管,要么毫无反应,要么把上一格的输入撤掉。
+     */
+    undoStack: string[]
+    redoStack: string[]
   } | null
   selection: TableSelection
   controls: TableControls | null
@@ -853,14 +861,35 @@ function beginCellEdit(
   cell.textContent = text
   cell.setAttribute('contenteditable', 'plaintext-only')
   cell.classList.add('cm-md-table-cell-editing')
-  const onInput = mirror
-    ? (): void => {
-        if (state.active) state.active.touched = true
-        paintMirror(state)
-      }
-    : undefined
-  if (onInput) cell.addEventListener('input', onInput)
-  state.active = { cell, row, col, mirror, onInput }
+  /*
+   * 输入回调做三件事:
+   *   1. 多格输入时同步镜像格;
+   *   2. 记一格自己的撤销栈(输入法组合中的预编辑先不记,等 compositionend
+   *      之后那笔 input 再落下最终文本);
+   *   3. 重新排一次控件:文字变长/换行会改变列宽或行高,列边界拖拽热区
+   *      不能停在输入前的位置。
+   */
+  const onInput = (event?: Event): void => {
+    const active = state.active
+    if (!active) return
+    active.touched = true
+    if (active.mirror) paintMirror(state)
+    if (!(event instanceof InputEvent && event.isComposing)) {
+      /*
+       * 格子级撤销:栈里只有「进入编辑时的原文」和「当前文本」两档。
+       * 输入法组合中的预编辑不记;一次 Ctrl+Z 把这一格整个编辑收回原文,
+       * 再按才是编辑器的上一笔撤销 —— 比逐字撤销更符合「撤销刚才输入的内容」。
+       */
+      const current = normalizeCellText(active.cell.innerText ?? '')
+      const base = active.undoStack[0]
+      active.undoStack = current === base ? [base] : [base, current]
+      active.redoStack = []
+    }
+    scheduleLayout(state)
+  }
+  cell.addEventListener('input', onInput)
+  const committed = rowOf(state.model, row)?.cells[col]?.text ?? text
+  state.active = { cell, row, col, mirror, onInput, undoStack: [committed], redoStack: [] }
   activeTableStates.add(state)
   // 直接挂在单元格上:切文件时 DOM 被移除,委托到 wrap 的监听可能已经收不到,
   // 而挂在目标上的 blur 监听一定会响。此时 stale 检查会拦下对**新**文档的误写。
@@ -871,6 +900,44 @@ function beginCellEdit(
     },
     { once: true }
   )
+}
+
+/**
+ * 单元格内 Ctrl+Z / Ctrl+Shift+Z(或 Ctrl+Y)。
+ *
+ * 有本地历史时只改 cell 的 DOM 文本(还没进文档),不改源码;提交/失焦时
+ * 照常写回。栈里存的是每次 input 之后的文本,所以一次撤销退一笔输入。
+ */
+function cellUndoRedo(state: TableDomState, redoStep: boolean): void {
+  const active = state.active
+  if (!active) return
+  const base = active.undoStack[0]
+  if (redoStep) {
+    const next = active.redoStack.pop()
+    if (next === undefined) return
+    active.undoStack = [base, next]
+    setCellText(active.cell, next)
+  } else {
+    const current = normalizeCellText(active.cell.innerText ?? '')
+    if (current === base) return
+    active.redoStack.push(current)
+    active.undoStack = [base]
+    setCellText(active.cell, base)
+  }
+  if (active.mirror) paintMirror(state)
+  scheduleLayout(state)
+}
+
+/** 把文字写回正在编辑的格子,光标放到末尾 */
+function setCellText(cell: HTMLElement, text: string): void {
+  cell.textContent = text
+  const range = document.createRange()
+  range.selectNodeContents(cell)
+  range.collapse(false)
+  const selection = window.getSelection()
+  if (!selection) return
+  selection.removeAllRanges()
+  selection.addRange(range)
 }
 
 function startEdit(state: TableDomState, row: number, col: number, x?: number, y?: number): void {
@@ -1137,6 +1204,12 @@ function autoFocus(state: TableDomState): void {
     const model = state.model
     state.autoFocusPending = false
     if (head < model.protectFrom || head > model.protectTo) return
+    /*
+     * 表格正上 / 正下的结构空行是源文件里的真实空行,用户可以把光标停上去
+     * 输入(见 tableInputFilter)。autoFocus 每次重建都会跑,不能把这些空行
+     * 上的光标当成「落在隐藏源码里」挪走,否则刚点上去准备输入就被弹回上一段。
+     */
+    if (!/\S/.test(view.state.doc.lineAt(head).text)) return
     const loc = locateCell(model, head)
     // 表格前后各有一个可用落点时优先用**前面**那个:它不依赖表格后面有没有空行
     const docLength = view.state.doc.length
@@ -2439,6 +2512,8 @@ export class TableWidget extends WidgetType {
       remeasureWidget(view)
     })
     observer.observe(wrap)
+    // 列宽变化会改变表格自身的盒子(列边界随之移动),热区/控件要重新量
+    observer.observe(state.table)
     resizeObservers.set(wrap, observer)
     autoFocus(state)
     return wrap
@@ -2653,6 +2728,37 @@ function bindTableEvents(state: TableDomState): void {
       // 可能落到编辑器那个**被隐藏的**选区上,删掉看不见的源码
       e.stopPropagation()
       if (e.isComposing) return
+      /*
+       * Ctrl/Cmd+Z(重做是 Ctrl+Shift+Z / Ctrl+Y)。
+       *
+       * 格子里的文字还没提交时,CM 的撤销栈里没有它 —— 必须先用格子自己的
+       * 撤销栈把刚打的字退掉,否则 Ctrl+Z 要么没反应,要么把上一笔已提交的
+       * 编辑(比如上一行的「阿」)撤掉。
+       *
+       * 格子没有本地历史时(典型:回车提交后自动落在下一格),先结束这次
+       * 编辑,再把撤销交还编辑器历史,撤回上一笔单元格编辑。
+       */
+      const key = e.key.toLowerCase()
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (key === 'z' || key === 'y')) {
+        const redoStep = key === 'y' || (key === 'z' && e.shiftKey)
+        const current = normalizeCellText(active.cell.innerText ?? '')
+        const local = redoStep
+          ? active.redoStack.length > 0
+          : current !== active.undoStack[0]
+        e.preventDefault()
+        if (local) {
+          cellUndoRedo(state, redoStep)
+        } else {
+          finishEdit(state, true)
+          ;(redoStep ? redo : undo)(state.view)
+          /*
+           * 撤销会改写表格源码,CM 重建 widget 时焦点会掉到 body 上;
+           * 交还编辑器焦点,下一次 Ctrl+Z / 输入才有落点。
+           */
+          state.view.contentDOM.focus({ preventScroll: true })
+        }
+        return
+      }
       /*
        * Ctrl/Cmd+A:只选中当前单元格的内容。
        *
@@ -2916,7 +3022,13 @@ export function enterAboveTable(view: EditorView): boolean {
     const pos = sel.main.head
     view.dispatch({
       changes: { from: pos, insert },
-      selection: { anchor: pos + 1 + prefix.length },
+      /*
+       * 光标要落到插入内容**之后**的新行上。只偏移第一行时(两条换行只跨一条),
+       * 光标会停在与上一行紧贴的空行里 —— 接着敲 `-` 会把上一行变成 Setext
+       * 标题,屏幕上看就是「第一行往下移动了」。prefix 是引用/列表前缀时,
+       * 偏移量恰好也是 insert 的长度。
+       */
+      selection: { anchor: pos + insert.length },
       scrollIntoView: true
     })
     return true
@@ -2978,6 +3090,25 @@ function walkOutOfTables(
 }
 
 /**
+ * 表格上方紧邻的结构空行(protectFrom 那一条;没有或不是空行时 null)。
+ *
+ * 这些行在源码里是真实存在的空行,用户可以停上去输入 —— 只是紧挨着表格,
+ * 以前被一起划进了保护范围。
+ */
+function blankAboveTable(doc: Text, model: TableSpec): Line | null {
+  if (model.protectFrom >= model.from) return null
+  const line = doc.lineAt(model.protectFrom)
+  return line.from === model.protectFrom && !/\S/.test(line.text) ? line : null
+}
+
+/** 表格下方紧邻的结构空行(protectTo 那一条;没有或不是空行时 null) */
+function blankBelowTable(doc: Text, model: TableSpec): Line | null {
+  if (model.protectTo <= model.to) return null
+  const line = doc.lineAt(model.protectTo)
+  return !/\S/.test(line.text) ? line : null
+}
+
+/**
  * 渲染态表格的光标护栏。
  *
  * [protectFrom, protectTo] 是整张表连同上下紧邻的结构空行(见 TableSpec):
@@ -3003,6 +3134,13 @@ export function keepCaretOutOfTables(view: EditorView, fromHead?: number): void 
     if (state.autoFocusPending) continue
     const model = state.model
     if (head < model.protectFrom || head > model.protectTo) continue
+    /*
+     * 表格正上 / 正下那条结构空行是源文件里的真实空行:光标停上去是合法的
+     * (输入时由 tableInputFilter 兜底 —— 上方直接成段,下方补分隔空行)。
+     * 以前把光标弹走,用户点这条空行准备输入时,空行撑开一下又消失、字还
+     * 跑进上一段/下一段。
+     */
+    if (!/\S/.test(doc.lineAt(head).text)) continue
     /*
      * 往哪一侧挪,取决于光标**从哪边来**:
      *   - 从表格上方往下(方向键/回车后继续下移):送到表格后面,否则永远翻不过表格;
@@ -3040,7 +3178,9 @@ export function keepCaretOutOfTables(view: EditorView, fromHead?: number): void 
       const secondary = forward ? model.protectFrom - 1 : model.protectTo + 1
       safe = walkOutOfTables(view, secondary, forward ? -1 : 1, doc.length)
     }
-    if (safe >= 0 && safe !== head) view.dispatch({ selection: { anchor: safe } })
+    if (safe >= 0 && safe !== head) {
+      view.dispatch({ selection: { anchor: safe } })
+    }
     return
   }
 }
@@ -3059,18 +3199,46 @@ export function tableInputFilter(tr: Transaction): TransactionSpec | readonly Tr
   const pass = tr as unknown as TransactionSpec
   if (!tr.docChanged || !tr.isUserEvent('input')) return pass
 
-  let inside = false
+  const startDoc = tr.startState.doc
+  const hits: Array<{ model: TableSpec; line: Line }> = []
   tr.changes.iterChangedRanges(fromA => {
-    if (inside) return
+    if (hits.length) return
     for (const state of renderedTables) {
       const model = state.model
       if (fromA >= model.protectFrom && fromA <= model.protectTo) {
-        inside = true
+        hits.push({ model, line: startDoc.lineAt(Math.min(fromA, startDoc.length)) })
         return
       }
     }
   })
-  if (!inside) return pass
+  if (hits.length === 0) return pass
+
+  /*
+   * 输入落在表格正上 / 正下的结构空行上:那是可以编辑的源行。
+   *   - 上方:文字直接留在这一行,表格后面照样解析,不用补东西;
+   *   - 下方:紧贴表格的行会被当成表格行(一条竖线都没有也算) —— 给输入行
+   *     上下各补一条换行,让它在源码里是独立段落。
+   */
+  const hitModel = hits[0]!.model
+  const hitLine = hits[0]!.line
+  if (!/\S/.test(hitLine.text) && (hitLine.from < hitModel.from || hitLine.from > hitModel.to)) {
+    if (hitLine.from < hitModel.from) return pass
+    let inserted = ''
+    let count = 0
+    let simple = true
+    tr.changes.iterChanges((fromA, toA, _fromB, _toB, ins) => {
+      count++
+      if (fromA !== toA || fromA !== hitLine.from) simple = false
+      inserted += ins.toString()
+    })
+    if (simple && count === 1 && inserted) {
+      return {
+        changes: { from: hitLine.from, insert: `\n${inserted}\n` },
+        selection: { anchor: hitLine.from + 1 + inserted.length },
+        userEvent: 'input'
+      }
+    }
+  }
 
   const head = tr.startState.selection.main.head
   const docLen = tr.startState.doc.length
@@ -3135,11 +3303,35 @@ export function caretOutsideRenderedTable(
   for (const state of renderedTables) {
     if (state.view !== view) continue
     const model = state.model
+    const rect = state.table.getBoundingClientRect()
+    const aboveBlank = blankAboveTable(doc, model)
+    const belowBlank = blankBelowTable(doc, model)
+    /*
+     * 点在表格正上 / 正下的结构空行上:光标就停在这条空行(和普通空行一样
+     * 可以输入),不再跳到上一段末尾 / 下一段中间。
+     *
+     * 这两条空行只有 0 高,posAtCoords 常常直接解析到相邻正文行,所以这里按
+     * 坐标判断:点在上一条正文底边与表格顶边之间 / 表格底边与下一条正文顶边
+     * 之间,就落在这条空行上。
+     */
+    if (aboveBlank && clientY < rect.top) {
+      const prev = doc.line(aboveBlank.number - 1)
+      const prevBottom = view.coordsAtPos(prev.to, -1)?.bottom ?? Number.NEGATIVE_INFINITY
+      if (clientY > prevBottom || pos >= model.protectFrom) {
+        return { anchor: aboveBlank.from, insert: '' }
+      }
+    }
+    if (belowBlank && clientY > rect.bottom) {
+      const next = doc.line(belowBlank.number + 1)
+      const nextTop = view.coordsAtPos(next.from, 1)?.top ?? Number.POSITIVE_INFINITY
+      if (clientY < nextTop || pos <= model.protectTo) {
+        return { anchor: belowBlank.from, insert: '' }
+      }
+    }
     if (pos < model.protectFrom || pos > model.protectTo) continue
     const before = model.protectFrom > 0 ? model.protectFrom - 1 : -1
     const after = model.protectTo < doc.length ? model.protectTo + 1 : -1
     // 点在表格可见区域上方 → 光标落到表格前;否则落到表格后
-    const rect = state.table.getBoundingClientRect()
     const preferBefore = clientY <= rect.top
     if (!preferBefore) {
       const safe = after >= 0 ? walkOutOfTables(view, after, 1, doc.length) : -1

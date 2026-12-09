@@ -103,11 +103,13 @@ export interface RuleContext {
 const CJK_CHAR =
   /[぀-ヿ㐀-䶿一-鿿豈-﫿가-힯]/
 const LATIN_WORD_CHAR = /[A-Za-z0-9]/
+/** 代码一侧的边界字符:字母 / 数字,外加半角圆括号(`install()` 后接汉字也算) */
+const CODE_EDGE_CHAR = /[A-Za-z0-9()]/
 
-/** 两个方向都算:中文 ↔ 英文(自动留白不区分谁在左谁在右) */
+/** 两个方向都算:中文 ↔ 英文 / 括号(自动留白不区分谁在左谁在右) */
 function needsAutoSpace(neighbor: string, codeEdge: string): boolean {
   return (
-    (CJK_CHAR.test(neighbor) && LATIN_WORD_CHAR.test(codeEdge)) ||
+    (CJK_CHAR.test(neighbor) && CODE_EDGE_CHAR.test(codeEdge)) ||
     (LATIN_WORD_CHAR.test(neighbor) && CJK_CHAR.test(codeEdge))
   )
 }
@@ -478,8 +480,16 @@ export function blockKindOf(ctx: RuleContext, node: SyntaxNode): BlockKind | nul
     case 'CodeBlock':
       return 'code'
     case 'BulletList':
-    case 'OrderedList':
-      return 'list'
+    case 'OrderedList': {
+      /*
+       * CommonMark 把行尾光秃秃的 `-` / `1.` 也解析成空列表项,但版式上
+       * 它还是正文:列表标记要等空格敲出来才渲染(见 markerComplete)。
+       * 配对间距必须跟着同一个判断 —— 否则在表格上方敲下 `-` 的瞬间,
+       * 上一块从「正文」变成「列表」,表格会按 list→table 的间距往上跳。
+       */
+      const mark = node.getChild('ListItem')?.getChild('ListMark') ?? null
+      return markerComplete(ctx, mark) ? 'list' : 'body'
+    }
     case 'Blockquote':
       // 裸 `>` 还没补空格:版式仍是正文(见 quoteOpened),配对间距也按正文算,
       // 否则敲下 `>` 的瞬间下面段落就从「正文之间」换到「引用下方」的间距上了
@@ -1394,16 +1404,29 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
       const first = n.firstChild
       const last = n.lastChild
       if (first && last && last.from > first.to) {
+        const head = ctx.doc.sliceString(first.to, first.to + 1)
+        const tail = ctx.doc.sliceString(last.from - 1, last.from)
+        const before = node.from > 0 ? ctx.doc.sliceString(node.from - 1, node.from) : ''
+        const after = node.to < ctx.doc.length ? ctx.doc.sliceString(node.to, node.to + 1) : ''
+        /*
+         * 留白类挂在整个 InlineCode 上(含反引号):渲染态反引号是零宽
+         * widget,留白与挂在内容上等价;光标进来、反引号露出来时,留白仍落在
+         * 反引号外侧,不必换一套逻辑。
+         */
         let cls = 'cm-md-inlinecode'
-        if (!showsSource(ctx, node.from, node.to)) {
-          const head = ctx.doc.sliceString(first.to, first.to + 1)
-          const tail = ctx.doc.sliceString(last.from - 1, last.from)
-          const before = node.from > 0 ? ctx.doc.sliceString(node.from - 1, node.from) : ''
-          const after = node.to < ctx.doc.length ? ctx.doc.sliceString(node.to, node.to + 1) : ''
-          if (needsAutoSpace(before, head)) cls += ' cm-md-inlinecode-space-before'
-          if (needsAutoSpace(after, tail)) cls += ' cm-md-inlinecode-space-after'
+        if (needsAutoSpace(before, head)) cls += ' cm-md-inlinecode-space-before'
+        if (needsAutoSpace(after, tail)) cls += ' cm-md-inlinecode-space-after'
+        addMark(ctx, node.from, node.to, cls)
+        /*
+         * 行内代码里的半角括号同样按字形微调抬高(见 build.ts 的括号说明):
+         * 代码块本体不动,只有行内代码这一处需要和正文的汉字对齐。
+         */
+        const codeText = ctx.doc.sliceString(first.to, last.from)
+        for (let i = 0; i < codeText.length; i++) {
+          const ch = codeText[i]!
+          if (ch !== '(' && ch !== ')') continue
+          addMark(ctx, first.to + i, first.to + i + 1, 'cm-md-paren-align')
         }
-        addMark(ctx, first.to, last.from, cls)
       }
       return // CodeMark 子节点单独处理
     }
