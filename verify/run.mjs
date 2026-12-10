@@ -138,6 +138,8 @@ if (!name) {
         'image-paste',
         'table-paste',
         'table-cell-undo',
+        'table-gap-click',
+        'table-plus-click',
         'inline-code-replace',
         'image-gap-click',
         'autosave-modes',

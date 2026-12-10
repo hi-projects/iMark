@@ -41,7 +41,9 @@ const DOC = [
   '',
   '括号 () 后面本来就有空格',
   '',
-  '英文install()后接汉字'
+  '英文install()后接汉字',
+  '',
+  '订阅/joint_states，创建 /collision_object'
 ].join('\n')
 
 async function main(): Promise<void> {
@@ -109,6 +111,20 @@ async function main(): Promise<void> {
       const left = v.coordsAtPos(l0.from + 3, 1)
       const right = v.coordsAtPos(l0.from + 4, -1)
       if (left && right) gapParen = right.left - left.right
+      // 斜杠与正文 / 英文之间
+      const slashGaps = [...line(10).querySelectorAll('.cm-md-symbol-gap-right,.cm-md-symbol-gap-left')]
+        .map(e => e.textContent)
+      let gapSlash = null
+      let gapSlashWord = null
+      const l10 = v.state.doc.line(11)
+      // 边界处量:左边取前一个字的右沿,右边取后一个字的左沿
+      const gapAt = pos => {
+        const a = v.coordsAtPos(pos, -1)
+        const b = v.coordsAtPos(pos, 1)
+        return a && b ? b.left - a.right : null
+      }
+      gapSlash = gapAt(l10.from + 2) // 阅|/
+      gapSlashWord = gapAt(l10.from + 3) // /|j
       // 英文 + 括号:两边都要有符号留白
       const englishGaps = [...line(8).querySelectorAll('.cm-md-symbol-gap-right,.cm-md-symbol-gap-left')]
         .map(e => e.textContent)
@@ -124,7 +140,10 @@ async function main(): Promise<void> {
         line6: [...line(6).querySelectorAll('.cm-md-symbol-gap-right,.cm-md-symbol-gap-left')].map(e => e.textContent),
         gapParen,
         englishGaps,
-        gapEnglish
+        gapEnglish,
+        slashGaps,
+        gapSlash,
+        gapSlashWord
       }
     })()`,
     true
@@ -138,6 +157,9 @@ async function main(): Promise<void> {
     gapParen: number | null
     englishGaps: string[]
     gapEnglish: number | null
+    slashGaps: string[]
+    gapSlash: number | null
+    gapSlashWord: number | null
   }
 
   // 光标进到行内代码里(源代码态:反引号露出来),反引号与汉字之间也要有那一格
@@ -199,6 +221,16 @@ async function main(): Promise<void> {
     '英文与括号之间也补空隙',
     r.englishGaps.includes('(') && r.englishGaps.includes(')') && (r.gapEnglish ?? 0) > 0.5,
     JSON.stringify({ gaps: r.englishGaps, gap: r.gapEnglish })
+  )
+  check(
+    '斜杠与汉字之间补空隙',
+    r.slashGaps.includes('/') && (r.gapSlash ?? 0) > 0.5,
+    JSON.stringify({ gaps: r.slashGaps, gap: r.gapSlash })
+  )
+  check(
+    '斜杠与英文之间也补空隙',
+    (r.gapSlashWord ?? 0) > 0.5,
+    JSON.stringify({ gap: r.gapSlashWord })
   )
 
   console.log(`\n${fail === 0 ? '全部通过' : '有失败项'}:${pass} 通过,${fail} 失败`)

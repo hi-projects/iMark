@@ -126,6 +126,31 @@ async function main(): Promise<void> {
     await sleep(350)
     return { x, y }
   }
+  /**
+   * 点击前后的渲染度量:源码、结构空行数、空段落行数、内容总高度。
+   * 用来钉住「点一下空行不能凭空多出一行」——空行被撑成正文行时,后三项都会变。
+   */
+  const metrics = (): Promise<{
+    doc: string
+    structural: number
+    emptyParas: number
+    height: number
+  }> =>
+    evalJs(`
+      (() => {
+        const v = document.querySelector('.cm-content').cmTile.root.view
+        return {
+          doc: v.state.doc.toString(),
+          structural: document.querySelectorAll(
+            '.cm-content .cm-line.cm-md-structural-blank'
+          ).length,
+          emptyParas: document.querySelectorAll(
+            '.cm-content .cm-line.cm-md-empty-paragraph'
+          ).length,
+          height: Math.round(v.contentDOM.getBoundingClientRect().height)
+        }
+      })()`)
+
   const typeMark = async (): Promise<void> => {
     wc.sendInputEvent({ type: 'char', keyCode: MARK })
     await sleep(350)
@@ -134,8 +159,32 @@ async function main(): Promise<void> {
   // ---- 表格上方 ----
   await reload()
   await scrollToTable()
+  const aboveMetrics = await metrics()
   const aboveHit = await clickGap('above')
   check('找到表格上方空白并点击', aboveHit !== null, JSON.stringify(aboveHit))
+  const aboveClicked = await metrics()
+  check('表格上方:点击不改源码', aboveClicked.doc === aboveMetrics.doc)
+  check(
+    '表格上方:点击不撑开空行(不多出一行)',
+    aboveClicked.emptyParas === aboveMetrics.emptyParas &&
+      aboveClicked.structural === aboveMetrics.structural &&
+      Math.abs(aboveClicked.height - aboveMetrics.height) <= 1,
+    JSON.stringify({ before: aboveMetrics, after: aboveClicked })
+  )
+  /*
+   * 点击不撑开,但按键一到达就要展开:否则输入法组合的预编辑文字会落在
+   * 零高的结构行里,上屏前什么都看不见(见 revealGapCaretOnKey)。
+   */
+  wc.sendInputEvent({ type: 'keyDown', keyCode: 'Shift' })
+  wc.sendInputEvent({ type: 'keyUp', keyCode: 'Shift' })
+  await sleep(300)
+  const aboveKey = await metrics()
+  check(
+    '表格上方:按键后空行恢复成正文行',
+    aboveKey.emptyParas > aboveMetrics.emptyParas &&
+      Math.abs(aboveKey.height - aboveMetrics.height) > 1,
+    JSON.stringify({ before: aboveMetrics.height, after: aboveKey.height })
+  )
   const aboveBefore = await snap()
   console.log(`  [上方] 点击后光标停在 ${aboveBefore.line} 行 ${JSON.stringify(aboveBefore.text.slice(0, 16))}`)
   await typeMark()
@@ -159,8 +208,18 @@ async function main(): Promise<void> {
   // ---- 表格下方 ----
   await reload()
   await scrollToTable()
+  const belowMetrics = await metrics()
   const belowHit = await clickGap('below')
   check('找到表格下方空白并点击', belowHit !== null, JSON.stringify(belowHit))
+  const belowClicked = await metrics()
+  check('表格下方:点击不改源码', belowClicked.doc === belowMetrics.doc)
+  check(
+    '表格下方:点击不撑开空行(不多出一行)',
+    belowClicked.emptyParas === belowMetrics.emptyParas &&
+      belowClicked.structural === belowMetrics.structural &&
+      Math.abs(belowClicked.height - belowMetrics.height) <= 1,
+    JSON.stringify({ before: belowMetrics, after: belowClicked })
+  )
   const belowBefore = await snap()
   console.log(`  [下方] 点击后光标停在 ${belowBefore.line} 行 ${JSON.stringify(belowBefore.text.slice(0, 16))}`)
   await typeMark()

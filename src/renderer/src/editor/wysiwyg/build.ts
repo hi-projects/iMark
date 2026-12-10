@@ -73,11 +73,11 @@ const CJK_CHAR =
 
 /**
  * 与中文 / 英文之间要补空隙的符号:Unicode 的数学 / 货币 / 修饰 / 其他符号,
- * 外加 % # @ & * 与半角圆括号(用户按「符号」来用;括号夹在中文或英文里时,
+ * 外加 % # @ & *、半角圆括号与斜杠(用户按「符号」来用;夹在中文或英文里时,
  * 没这点空隙看起来就粘在一起)。
  * 句读标点(，。！？、；：""''（）等)不在此列。
  */
-const SPACE_SYMBOL = /[\p{S}%#@&*()％＃＠＆＊]/u
+const SPACE_SYMBOL = /[\p{S}%#@&*()/％＃＠＆＊]/u
 
 /** 英文 / 数字:符号与它们之间同样补空隙(和中文一侧一致) */
 const LATIN_WORD_CHAR = /[A-Za-z0-9]/
@@ -94,7 +94,9 @@ const NO_AUTOSPACE_NODES = new Set([
   'InlineMath',
   'Table',
   'HTMLBlock',
-  'Image'
+  'Image',
+  // 链接的 URL 是字面内容(源码态才显示):里面的 `/` `=` `&` 不补留白
+  'URL'
 ])
 
 /** 这个位置在代码 / 公式 / 表格 / 隐藏标记里:不做符号留白 */
@@ -1240,6 +1242,32 @@ export class WysiwygPlugin {
     return classes.includes('cm-md-structural-blank') ? line.from : null
   }
 
+  /**
+   * 键盘一有动作,就把指针落在结构空行上的那道「不撑开」撤掉。
+   *
+   * 鼠标点进表格上下的结构空行时不撑开行(见 rebuild 的 pointerSelection
+   * 判断),屏幕上不多出一行。但只要用户开始按键(打字、回车、方向键),这条
+   * 空行就该按正文段落展开:打字时光标要看得见,输入法组合的预编辑文字也
+   * 得落在正常行高的行里,不能缩在零高的结构行里等上屏。
+   *
+   * 同步派发一次空事务(带 pendingRetry)让装饰按新状态立刻重建;选区和文档
+   * 都不变,只是这一行的行盒从 0 恢复成正文行。
+   */
+  revealGapCaretOnKey(): void {
+    if (!this.pointerSelection) return
+    const sel = this.view.state.selection.main
+    if (!sel.empty) return
+    const line = this.view.state.doc.lineAt(sel.head)
+    if (/\S/.test(line.text)) return
+    this.pointerSelection = false
+    this.pendingRetry = true
+    try {
+      this.view.dispatch({ selection: { anchor: sel.head }, userEvent: 'select' })
+    } catch {
+      /* 视图已销毁 */
+    }
+  }
+
   onCompositionStart(): void {
     this.composing = true
   }
@@ -1491,9 +1519,18 @@ export class WysiwygPlugin {
        * 代码块 / 公式块里的空行除外:它们是块内容,已经有自己的代码行装饰。
        * 按空段落撑开会多出段落间距和边界裁切 —— 输入法上屏第一个字时行盒
        * 突然缩回代码行,字和光标一起往上跳。
+       *
+       * 鼠标点选落下的光标也不撑开(见 pointerSelection):点在表格上下的
+       * 结构空行上只是想挪光标,一撑开屏幕上就凭空多出一行、行首还冒出
+       * 「+」菜单。真正要输入时 keydown 会先清掉 pointerSelection 再重建
+       * (见 revealGapCaretOnKey),那一笔输入仍落在同一行上。
        */
       const caretLine = state.doc.lineAt(state.selection.main.head)
-      if (!/\S/.test(caretLine.text) && !insideCodeLikeBlockAt(tree, caretLine.from)) {
+      if (
+        !this.pointerSelection &&
+        !/\S/.test(caretLine.text) &&
+        !insideCodeLikeBlockAt(tree, caretLine.from)
+      ) {
         emptyParagraphs.add(caretLine.from)
       }
       /*
@@ -1721,6 +1758,11 @@ export const wysiwygViewPlugin = ViewPlugin.fromClass(WysiwygPlugin, {
       return p ? p.atomicSet : Decoration.none
     }),
   eventHandlers: {
+    // 指针落在结构空行上时不撑开;真正的按键一到达就恢复(见 revealGapCaretOnKey)
+    keydown(_event, view) {
+      view.plugin(wysiwygViewPlugin)?.revealGapCaretOnKey()
+      return false
+    },
     // 组合被浏览器掐断后,重复提交的上屏文字要拦下来(见 dropBrokenCompositionCommit)
     beforeinput(event, view) {
       return dropBrokenCompositionCommit(event, view)

@@ -104,7 +104,7 @@ const CJK_CHAR =
   /[぀-ヿ㐀-䶿一-鿿豈-﫿가-힯]/
 const LATIN_WORD_CHAR = /[A-Za-z0-9]/
 /** 代码一侧的边界字符:字母 / 数字,外加半角圆括号(`install()` 后接汉字也算) */
-const CODE_EDGE_CHAR = /[A-Za-z0-9()]/
+const CODE_EDGE_CHAR = /[A-Za-z0-9()/]/
 
 /** 两个方向都算:中文 ↔ 英文 / 括号(自动留白不区分谁在左谁在右) */
 function needsAutoSpace(neighbor: string, codeEdge: string): boolean {

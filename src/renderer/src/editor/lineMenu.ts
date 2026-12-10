@@ -53,6 +53,14 @@ class LinePlusOverlay {
     write: (spot: PlusSpot) => void
   }
   private readonly resizeObserver: ResizeObserver
+  /**
+   * 焦点进 / 出表格单元格。
+   *
+   * 单元格编辑不会产生编辑器事务:CM 选区还停在点进来之前那一行,「+」就
+   * 会一直挂在表格左侧,看起来像是给表格这一行准备的。焦点属于哪一个 DOM
+   * 节点只能从事件里知道,所以这里监听 focusin / focusout 重新量一次。
+   */
+  private readonly onFocusChange = (): void => this.schedule()
   private mounted = false
   private destroyed = false
   private scheduled = false
@@ -84,6 +92,8 @@ class LinePlusOverlay {
     this.resizeObserver = new ResizeObserver(() => this.schedule())
     this.resizeObserver.observe(view.scrollDOM)
     this.resizeObserver.observe(view.contentDOM)
+    view.dom.addEventListener('focusin', this.onFocusChange)
+    view.dom.addEventListener('focusout', this.onFocusChange)
     this.schedule()
   }
 
@@ -103,7 +113,7 @@ class LinePlusOverlay {
     if (!update.selectionSet && !relayout) return
     const state = update.state
     const line = state.doc.lineAt(state.selection.main.head)
-    if (!this.visible(state, line)) {
+    if (tableCellFocused(this.view) || !this.visible(state, line)) {
       // 隐藏是纯粹的语法判断,可以同步做:光标进代码块 / 表格 / 引用时按钮立刻消失
       this.apply({ line: line.number, visible: false, left: 0, top: 0, height: 0 })
       return
@@ -120,6 +130,8 @@ class LinePlusOverlay {
   destroy(): void {
     this.destroyed = true
     this.resizeObserver.disconnect()
+    this.view.dom.removeEventListener('focusin', this.onFocusChange)
+    this.view.dom.removeEventListener('focusout', this.onFocusChange)
     this.anchor.remove()
     this.mounted = false
   }
@@ -161,6 +173,8 @@ class LinePlusOverlay {
     const state = view.state
     const line = state.doc.lineAt(state.selection.main.head)
     const hidden: PlusSpot = { line: line.number, visible: false, left: 0, top: 0, height: 0 }
+    // 正在编辑单元格:「+」属于文档行,不属于表格里的这一格
+    if (tableCellFocused(view)) return hidden
     if (!this.visible(state, line)) return hidden
     /*
      * 用第一个文字行的矩形,而不是整条 .cm-line:折行时按钮要对齐第一行,
@@ -248,6 +262,21 @@ function inBlockquote(state: EditorState, pos: number): boolean {
  * 单元格里时按钮会贴在表格旁边,菜单动作的目标(表格还是单元格里的文字)也
  * 说不清;要插内容,把光标移到表格外的行上。
  */
+/**
+ * 焦点是不是在渲染态表格的单元格里。
+ *
+ * 单元格编辑没有编辑器事务,CM 选区还停在点进来之前那一行 —— 只看选区
+ * 会把「+」留在表格左边。DOM 类名由 wysiwyg/widgets.ts 定义。
+ */
+function tableCellFocused(view: EditorView): boolean {
+  const active = document.activeElement
+  return (
+    active instanceof Element &&
+    view.dom.contains(active) &&
+    active.closest('.cm-md-table-widget') !== null
+  )
+}
+
 const NO_PLUS_NODES = new Set(['FencedCode', 'CodeBlock', 'MathBlock', 'Table'])
 
 /**
