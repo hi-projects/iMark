@@ -785,7 +785,7 @@ onBeforeUnmount(() => {
         <div v-else-if="settingsNav.page === 'style'" class="settings-body">
           <div class="settings-section">
             <div class="settings-section-head">
-              <div class="settings-section-title">间距</div>
+              <div class="settings-section-title">字号</div>
             </div>
 
             <div class="settings-card settings-card-compact">

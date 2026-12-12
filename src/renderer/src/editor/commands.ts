@@ -8,6 +8,7 @@ import type { MenuCommandId } from '@shared/ipc-channels'
 import { getPendingFence } from './pendingFence'
 import { getEmptyParagraphs, hardBreak, paragraphBreak, paragraphBreakAfter } from './emptyParagraph'
 import { isImeComposing } from './ime'
+import { fenceToolsConfig } from './advancedEditConfig'
 
 /**
  * 格式命令:工具栏 / 键位 / 原生菜单三端共用。
@@ -1279,6 +1280,24 @@ function fencePrefix(prefix: string): string {
   return /^\s*$/.test(prefix) ? '' : prefix.replace(/[^\s>]/g, ' ')
 }
 
+/**
+ * ```mermaid 的回车补全:在开围栏与光标空行之间插入一行 Mermaid init。
+ *
+ * 只有 Advanced Edit 启用且打开「Mermaid 自动注入 init」时返回内容；字号
+ * 也来自同一份设置。返回 null 时沿用原来的空块补全。
+ */
+function mermaidInitLine(line: Line, opener: FenceOpener): string | null {
+  const config = fenceToolsConfig()
+  if (!config.enabled || !config.mermaidInit) return null
+  const rest = line.text.slice(opener.prefix.length)
+  if (!rest.startsWith(opener.fence)) return null
+  const info = rest.slice(opener.fence.length).trim()
+  if (!info) return null
+  const language = info.split(/\s+/)[0]?.toLowerCase()
+  if (language !== 'mermaid') return null
+  return `%%{init: {"themeVariables": {"fontSize": "${config.mermaidFontSize}px"}}}%%`
+}
+
 export function completeFenceOnEnter(view: EditorView): boolean {
   if (isImeComposing()) return false
   const state = view.state
@@ -1293,6 +1312,24 @@ export function completeFenceOnEnter(view: EditorView): boolean {
   const opener = fenceAtLineStart(state, line)
   if (!opener) return false
   const prefix = fencePrefix(opener.prefix)
+  const init = mermaidInitLine(line, opener)
+  if (init) {
+    /*
+     * ```mermaid 的块里先写 init,再留一条空行给图表正文:
+     *   开围栏 / init / ▮ / 闭合围栏
+     * 光标落在 init 下面那条空行上,用户直接开始写流程图。
+     */
+    const insert = `\n${prefix}${init}\n${prefix}\n${prefix}${opener.close}`
+    view.dispatch({
+      changes: { from: pos, insert },
+      selection: EditorSelection.cursor(
+        pos + 1 + prefix.length + init.length + 1 + prefix.length
+      ),
+      scrollIntoView: true,
+      userEvent: 'input'
+    })
+    return true
+  }
   const insert = `\n${prefix}\n${prefix}${opener.close}`
   view.dispatch({
     changes: { from: pos, insert },

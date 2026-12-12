@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { FolderOpen, Plus, RotateCcw, X } from 'lucide-vue-next'
+import { FileJson, FolderOpen, Plus, RotateCcw, X } from 'lucide-vue-next'
 import HelpTip from '../HelpTip.vue'
 import type { PluginEndpoint, PluginField, PluginTarget, PluginTargetResult } from '@shared/plugins'
 import type { KnownProjectGitRemote } from '@shared/types'
@@ -174,6 +174,45 @@ function removeListItem(index: number): void {
   listDraft.value = listDraft.value.filter((_, i) => i !== index)
   emitList()
 }
+
+/** 紧凑标签列表(kind: 'tags')末尾的待添加值;平时只显示一个「+」 */
+const tagDraft = ref('')
+const tagInputEl = ref<HTMLInputElement | null>(null)
+const tagEditing = ref(false)
+
+function startAddTag(): void {
+  tagEditing.value = true
+  void nextTick(() => tagInputEl.value?.focus())
+}
+
+function cancelTag(): void {
+  tagDraft.value = ''
+  tagEditing.value = false
+}
+
+/**
+ * 回车 / 失焦把草稿追加成标签，然后收起输入框、把「+」放回末尾。
+ *
+ * 空值不提交；重复值直接丢弃(语言候选重复没有意义)。
+ */
+function addTag(): void {
+  const value = tagDraft.value.trim()
+  tagDraft.value = ''
+  tagEditing.value = false
+  if (!value || listDraft.value.includes(value)) return
+  listDraft.value = [...listDraft.value, value]
+  emitList()
+}
+
+/** 打开该字段的独立数据文件（imark.storageFile） */
+async function openStorageFile(): Promise<void> {
+  if (!props.extensionId || !props.field.storageFile) return
+  try {
+    await api.openExtensionStorageFile(props.extensionId, props.field.key)
+  } catch (err) {
+    notifyError(`打开${props.field.label}文件`, err)
+  }
+}
 </script>
 
 <template>
@@ -290,6 +329,61 @@ function removeListItem(index: number): void {
       <p v-if="listDraft.length === 0" class="plugin-list-empty">
         还没有参数。点右上角的 + 添加。
       </p>
+    </div>
+  </div>
+
+  <!-- 紧凑字符串列表:值以标签形式换行排列,末尾输入框回车 / 失焦追加 -->
+  <div v-else-if="field.kind === 'tags'" class="plugin-field plugin-field-block">
+    <div class="plugin-field-head">
+      <span class="plugin-field-label">
+        {{ field.label }}
+        <HelpTip v-if="field.description" :text="field.description" />
+      </span>
+      <button
+        v-if="field.storageFile && extensionId"
+        type="button"
+        class="plugin-icon-btn plugin-storage-file"
+        :title="`打开 ${field.storageFile}`"
+        aria-label="打开数据文件"
+        @click="openStorageFile"
+      >
+        <FileJson :size="13" />
+      </button>
+    </div>
+    <div class="plugin-tags">
+      <span v-for="(item, index) in listDraft" :key="`${item}-${index}`" class="plugin-tag">
+        <span class="plugin-tag-text">{{ item }}</span>
+        <button
+          type="button"
+          class="plugin-tag-remove"
+          title="删除"
+          aria-label="删除"
+          @click.stop="removeListItem(index)"
+        >
+          <X :size="11" />
+        </button>
+      </span>
+      <input
+        v-if="tagEditing"
+        ref="tagInputEl"
+        v-model="tagDraft"
+        class="plugin-tag-input"
+        type="text"
+        spellcheck="false"
+        @keydown.enter.prevent="addTag"
+        @keydown.esc.prevent="cancelTag"
+        @blur="addTag"
+      />
+      <button
+        v-else
+        type="button"
+        class="plugin-tag-add"
+        title="添加"
+        aria-label="添加"
+        @click.stop="startAddTag"
+      >
+        <Plus :size="13" />
+      </button>
     </div>
   </div>
 

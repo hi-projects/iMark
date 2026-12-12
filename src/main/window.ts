@@ -37,11 +37,23 @@ const WINDOW_CHROME: Record<Theme, { app: string; editor: string; symbol: string
   dark: { app: '#212121', editor: '#262626', symbol: '#b3b3b3' }
 }
 
+/**
+ * 设置页遮罩(rgba(0,0,0,0.45))压暗页面后,WCO 控件的系统绘制背景不会跟着暗,
+ * 右上角就会浮出一块比周围浅的色块。这里按 0.55 的系数把三种颜色预先混好,
+ * 设置页打开时切过去,关闭时切回来。
+ */
+const WINDOW_CHROME_DIMMED: Record<Theme, { app: string; editor: string; symbol: string }> = {
+  light: { app: '#88898a', editor: '#8c8c8c', symbol: '#30353a' },
+  dark: { app: '#121212', editor: '#151515', symbol: '#626262' }
+}
+
 /** 与 .tab-bar / 两侧顶栏同高(见 tabs.css):窗口控件正好占满顶部这一行 */
 const TITLE_BAR_HEIGHT = 36
 
 /** 当前视图决定顶部底色;由 setWindowView(渲染层切换视图时调用)更新 */
 let currentView: 'picker' | 'editor' = 'picker'
+/** 设置页打开时页面被遮罩压暗,WCO 配色也要暗一档 */
+let chromeDimmed = false
 
 /**
  * 选择页是固定尺寸的启动视图,不允许最大化。
@@ -60,7 +72,8 @@ function applyWindowChrome(w: BrowserWindow, theme: Theme, view: 'picker' | 'edi
   w.setBackgroundColor(WINDOW_BG[theme] ?? WINDOW_BG.light)
   // Windows / Linux 用 WCO 自绘标题栏;macOS 的交通灯保持原生
   if (process.platform === 'darwin') return
-  const c = WINDOW_CHROME[theme] ?? WINDOW_CHROME.light
+  const palette = chromeDimmed ? WINDOW_CHROME_DIMMED : WINDOW_CHROME
+  const c = palette[theme] ?? palette.light
   w.setTitleBarOverlay({
     color: view === 'picker' ? c.editor : c.app,
     symbolColor: c.symbol,
@@ -305,6 +318,19 @@ export function setDocDirty(value: boolean, names: string[] = []): void {
 export function setWindowTheme(theme: Theme): void {
   if (!mainWindow) return
   applyWindowChrome(mainWindow, theme, currentView)
+}
+
+/**
+ * 设置页打开 / 关闭时切换 WCO 配色。
+ *
+ * 遮罩是网页内容,WCO 控件由系统绘制在上面,不会跟着压暗;颜色必须由主进程
+ * 主动换一档,右上角才不会留一块突兀的浅色区域。
+ */
+export function setWindowDimmed(dimmed: boolean): void {
+  if (chromeDimmed === dimmed) return
+  chromeDimmed = dimmed
+  if (!mainWindow) return
+  applyWindowChrome(mainWindow, getSettingsSync()?.theme ?? 'light', currentView)
 }
 
 /**

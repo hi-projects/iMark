@@ -137,6 +137,7 @@
   color: var(--text-tertiary);
 }
 
+
 /* 多远端的结果直接换行罗列,不另起一份明细 */
 .plugin-status-message {
   white-space: pre-line;
@@ -415,6 +416,97 @@
   margin: 0;
   font-size: 11.5px;
   color: var(--text-tertiary);
+}
+
+/* 紧凑字符串列表:值排成可删除的标签,自动换行;末尾内联输入框负责追加 */
+.plugin-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-editor);
+}
+
+.plugin-tags:focus-within {
+  border-color: var(--accent);
+}
+
+.plugin-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px 2px 9px;
+  border-radius: 5px;
+  background: var(--bg-toolbar-btn-hover);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.plugin-tag-text {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.plugin-tag-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.plugin-tag-remove:hover {
+  background: var(--danger);
+  color: #fff;
+}
+
+/* 末尾的「+」:点开才出现输入框;提交 / 取消后回到「+」 */
+.plugin-tag-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px dashed var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.plugin-tag-add:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.plugin-tag-input {
+  flex: 0 0 110px;
+  min-width: 0;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  outline: none;
+  background: var(--bg-editor);
+  color: var(--text-primary);
+  font-family: var(--font-editor);
+  font-size: 12.5px;
+}
+
+.plugin-tag-input:focus {
+  border-color: var(--accent);
 }
 
 /*

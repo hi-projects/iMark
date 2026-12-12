@@ -253,6 +253,8 @@ body.pane-resizing * {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
+  /* 文件名里的中英文 / 数字之间由浏览器自动留白，与编辑区一致 */
+  text-autospace: normal;
 }
 
 .explorer-file-active {

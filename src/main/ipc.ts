@@ -14,6 +14,7 @@ import {
   handleSaveDone,
   setCurrentDocPath,
   setDocDirty,
+  setWindowDimmed,
   setWindowTheme,
   setWindowTitle,
   setWindowView
@@ -144,6 +145,10 @@ export function registerIpc(): void {
 
   ipcMain.on(IPC.SetTitle, (_e, o: { name: string | null; dirty: boolean; vaultName?: string | null }) => {
     setWindowTitle(o.name, o.dirty, o.vaultName)
+  })
+
+  ipcMain.on(IPC.SetDimmed, (_e, dimmed: unknown) => {
+    setWindowDimmed(dimmed === true)
   })
 
   ipcMain.on(IPC.SetView, (_e, view: 'picker' | 'editor') => {

@@ -1,5 +1,6 @@
 import { Compartment, EditorState, type Extension } from '@codemirror/state'
 import { EditorView, drawSelection, keymap, type ViewUpdate } from '@codemirror/view'
+import { completionKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { syntaxHighlighting } from '@codemirror/language'
 import { markdown, markdownKeymap, markdownLanguage } from '@codemirror/lang-markdown'
@@ -10,7 +11,8 @@ import { enterAboveTable, selectAdjacentTable, tableInputFilter } from './wysiwy
 import { lineMenu } from './lineMenu'
 import { mathPreview } from './mathPreview'
 import { extensionDecorationsExtension } from './extensionDecorations'
-import { editorKeymap } from './keymap'
+import { acceptCompletionAndFinishFence, editorKeymap } from './keymap'
+import { fenceLanguageCompletion } from './fenceCompletion'
 import { mathExtension } from './math'
 import { pendingFenceField } from './pendingFence'
 import { emptyParagraphsField } from './emptyParagraph'
@@ -127,6 +129,8 @@ export function buildExtensions(
       addKeymap: false
     }),
     syntaxHighlighting(classHighlighter),
+    // 围栏 info string 的语言补全(Advanced Edit 设置里的候选表)
+    fenceLanguageCompletion(),
     // 刚敲出来的开围栏:回车补全与渲染抑制都要读它(见 pendingFence.ts)
     pendingFenceField,
     // 回车创建的空段落:继续按整行渲染,点得回去(见 emptyParagraph.ts)
@@ -150,6 +154,12 @@ export function buildExtensions(
     // 主进程的 extension bridge(见 services/editorBridge.ts / extensionDecorations.ts)。
     ...extensionDecorationsExtension,
     keymap.of([
+      // 补全弹窗开着时 Enter 先接受候选,并顺手把待定围栏补全。必须排在
+      // completionKeymap 前面 —— 否则接受完候选就停了,代码块不会出现。
+      { key: 'Enter', run: acceptCompletionAndFinishFence },
+      // 补全弹窗开着时先由它消费 Enter / 方向键 / Esc。没有弹窗时这些命令
+      // 返回 false,会继续落到下面的自定义键位(例如 Enter 新建段落)。
+      ...completionKeymap,
       // 光标贴在表格上一行行尾 / 下一行行首时:第一次选中整表,第二次才删。
       // 必须排在默认删除之前 —— 否则第一次按键就把表格和正文间的换行删了
       { key: 'Delete', run: view => selectAdjacentTable(view, 'after') },

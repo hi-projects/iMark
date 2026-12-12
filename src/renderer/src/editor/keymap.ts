@@ -1,6 +1,8 @@
-import type { KeyBinding } from '@codemirror/view'
+import { acceptCompletion, completionStatus } from '@codemirror/autocomplete'
+import type { EditorView, KeyBinding } from '@codemirror/view'
 import { insertCodeIndent } from './codeIndent'
 import {
+  completeFenceOnEnter,
   deleteEmptyListMarkup,
   deleteBlockStartBackward,
   deleteHardBreakBackward,
@@ -28,6 +30,20 @@ import {
  * 编辑器兜底键位。原生菜单加速键会在 keydown 到达渲染层之前被拦截,
  * 这里主要作为菜单缺失场景的兜底;标点键同时绑定原始键与 shift 后的键名。
  */
+/**
+ * 补全弹窗开着的 Enter:先接受候选;如果光标还在刚敲出的围栏行尾,紧接着
+ * 把代码块补全(插入闭合围栏 / Mermaid init)。
+ *
+ * 必须排在 completionKeymap 之前,否则 Enter 会被它先消费掉,用户选完
+ * 语言还得再按一次回车才会出现代码块。
+ */
+export function acceptCompletionAndFinishFence(view: EditorView): boolean {
+  if (completionStatus(view.state) !== 'active') return false
+  if (!acceptCompletion(view)) return false
+  completeFenceOnEnter(view)
+  return true
+}
+
 export const editorKeymap: KeyBinding[] = [
   // Enter 统一入口:输入法 → 围栏补全 → 退出空列表 → 新段
   { key: 'Enter', run: handleEnter },

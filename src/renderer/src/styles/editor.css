@@ -789,6 +789,38 @@
 .cm-editor .cm-line.cm-md-pair-bottom.cm-md-bottom-mermaid-math {
   padding-bottom: calc(var(--editor-body-size) * var(--md-gap-mermaid-math, 1));
 }
+/*
+ * 图表块同理(见 rules.ts 的说明):源码态围栏行有代码底色,间距必须做在
+ * 上一块末行,色块才会跟着间距一起移动,而不是只把围栏文字推下去。
+ */
+.cm-editor .cm-line.cm-md-pair-bottom.cm-md-bottom-body-mermaid {
+  padding-bottom: calc(var(--editor-body-size) * var(--md-gap-body-mermaid, 1));
+}
+.cm-editor .cm-line.cm-md-pair-bottom.cm-md-bottom-heading-mermaid {
+  padding-bottom: calc(var(--editor-body-size) * var(--md-gap-heading-mermaid, 1));
+}
+.cm-editor .cm-line.cm-md-pair-bottom.cm-md-bottom-code-mermaid {
+  padding-bottom: calc(var(--editor-body-size) * var(--md-gap-code-mermaid, 1));
+}
+.cm-editor .cm-line.cm-md-pair-bottom.cm-md-bottom-list-mermaid {
+  padding-bottom: calc(var(--editor-body-size) * var(--md-gap-list-mermaid, 1));
+}
+.cm-editor .cm-line.cm-md-pair-bottom.cm-md-bottom-quote-mermaid {
+  --quote-bar-inset-bottom: calc(var(--editor-body-size) * var(--md-gap-quote-mermaid, 1));
+  padding-bottom: var(--quote-bar-inset-bottom);
+}
+.cm-editor .cm-line.cm-md-pair-bottom.cm-md-bottom-image-mermaid {
+  padding-bottom: calc(var(--editor-body-size) * var(--md-gap-image-mermaid, 1));
+}
+.cm-editor .cm-line.cm-md-pair-bottom.cm-md-bottom-table-mermaid {
+  padding-bottom: calc(var(--editor-body-size) * var(--md-gap-table-mermaid, 1));
+}
+.cm-editor .cm-line.cm-md-pair-bottom.cm-md-bottom-math-mermaid {
+  padding-bottom: calc(var(--editor-body-size) * var(--md-gap-math-mermaid, 1));
+}
+.cm-editor .cm-line.cm-md-pair-bottom.cm-md-bottom-mermaid-mermaid {
+  padding-bottom: calc(var(--editor-body-size) * var(--md-gap-mermaid-mermaid, 1));
+}
 
 .cm-md-link {
   color: var(--accent);
@@ -1478,6 +1510,41 @@
   line-height: 0;
   font-size: 0;
   min-height: 0;
+}
+
+/* ---------- 围栏语言补全 ---------- */
+
+/*
+ * CodeMirror 的 base theme 只按 light / dark 两套给 tooltip 上色,本项目不设
+ * EditorView.darkTheme,默认会落回亮色。用应用主题令牌覆盖,弹窗才和菜单 /
+ * 设置面板一致;选择器带上 .cm-tooltip-autocomplete,不碰其它 tooltip。
+ */
+.cm-editor .cm-tooltip.cm-tooltip-autocomplete {
+  background: var(--bg-toolbar);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+  overflow: hidden;
+}
+
+.cm-editor .cm-tooltip-autocomplete > ul {
+  font-family: var(--font-editor);
+  font-size: calc(var(--editor-body-size) * 0.85);
+  max-height: 220px;
+}
+
+.cm-editor .cm-tooltip-autocomplete > ul > li {
+  padding: 3px 10px;
+  color: var(--text-secondary);
+}
+
+.cm-editor .cm-tooltip-autocomplete > ul > li[aria-selected] {
+  background: var(--bg-toolbar-btn-hover);
+  color: var(--text-primary);
+}
+
+.cm-editor .cm-tooltip-autocomplete > ul > li .cm-completionLabel {
+  color: inherit;
 }
 
 /* ---------- Widget ---------- */

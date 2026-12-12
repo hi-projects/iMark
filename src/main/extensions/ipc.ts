@@ -70,6 +70,15 @@ export function registerExtensionIpc(): void {
     await openExternalSettingFile(id, key)
   })
 
+  // list / tags 的独立数据文件:文件还没写过时先把当前生效值落盘
+  ipcMain.handle(IPC.ExtensionStorageOpen, async (_e, payload: { id?: unknown; key?: unknown }) => {
+    const id = stringArg(payload?.id, '扩展 ID')
+    const key = stringArg(payload?.key, '配置键')
+    const path = await service().ensureStorageFile(id, key)
+    const problem = await shell.openPath(path)
+    if (problem) throw new Error(`打开扩展数据文件失败：${problem}`)
+  })
+
   ipcMain.handle(
     IPC.ExtensionSetEnabled,
     async (_e, payload: { id?: unknown; enabled?: unknown }) => {

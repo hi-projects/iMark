@@ -249,10 +249,13 @@ export async function toggleTheme(): Promise<void> {
 
 export function openSettings(): void {
   appStore.settingsOpen = true
+  // 遮罩会压暗页面;右上角 WCO 控件由系统绘制,要让主进程把它也调暗
+  api.setWindowDimmed(true)
 }
 
 export function closeSettings(): void {
   appStore.settingsOpen = false
+  api.setWindowDimmed(false)
 }
 
 /** 仅初始化内存状态,不写盘(启动时读取 settings 后调用) */

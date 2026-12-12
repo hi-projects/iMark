@@ -15,6 +15,8 @@ export type PluginFieldKind =
   | 'select'
   /** 字符串列表:一行一个值,设置页用「+」逐条添加 */
   | 'list'
+  /** 紧凑字符串列表:值以标签形式换行排列,末尾输入框回车追加 */
+  | 'tags'
   /** 目录路径:点击弹出系统文件夹选择器,留空表示使用默认目录 */
   | 'directory'
   | 'targets'
@@ -41,6 +43,11 @@ export interface PluginField {
   key: string
   kind: PluginFieldKind
   label: string
+  /**
+   * 值的真身是扩展数据目录下的这个 JSON 文件，而不是 settings.json。
+   * 目前用于 `list` / `tags`（文件内容为字符串数组）。
+   */
+  storageFile?: string
   /** 清单里声明 `imark.scope` 时才有;缺省视为 global */
   scope?: PluginFieldScope
   /** 分组标题:相邻且同名(含都为空)的字段会被归到一组,渲染时插入标题与分隔线 */

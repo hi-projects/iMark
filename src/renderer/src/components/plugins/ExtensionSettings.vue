@@ -523,6 +523,7 @@ async function openLog(): Promise<void> {
   }
 }
 
+
 async function removeSelected(): Promise<void> {
   const extension = selected.value
   if (!extension) return

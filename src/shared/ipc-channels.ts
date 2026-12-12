@@ -31,6 +31,8 @@ export const IPC = {
   OpenExternal: 'shell:open-external',
   SetTitle: 'window:set-title',
   SetView: 'window:set-view',
+  /** 渲染→主:设置页遮罩打开 / 关闭。WCO 控件由系统绘制,要跟着压暗/恢复 */
+  SetDimmed: 'window:set-dimmed',
   /**
    * 渲染→主:界面实际应用的主题。窗口控件(WCO)的配色按它来,
    * 而不是按 settings 里的值 —— 两者在启动异常时可能不一致。
@@ -124,6 +126,8 @@ export const IPC = {
   ExtensionExternalSet: 'extension:external-set',
   /** 渲染→主:用系统默认程序打开外部设置文件(如 ~/.claude/settings.json) */
   ExtensionExternalOpen: 'extension:external-open',
+  /** 渲染→主:打开声明了 storageFile 的字段的独立数据文件(如语言候选) */
+  ExtensionStorageOpen: 'extension:storage-open',
   /** 渲染→主:启用/禁用;返回最新视图 */
   ExtensionSetEnabled: 'extension:set-enabled',
   /** 渲染→主:保存单个配置项;按清单里的 imark.scope 落到全局层或当前仓库层 */

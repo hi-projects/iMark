@@ -3,7 +3,7 @@
   "publisher": "imark",
   "version": "1.0.0",
   "displayName": "Advanced Edit",
-  "description": "在行首「+」菜单里插入一张 Markdown 表格",
+  "description": "行首表格插入、代码围栏语言补全与 Mermaid init 自动注入",
   "author": "iMark",
   "engines": { "imark": "^1.0.0" },
   "main": "./main.js",
@@ -49,6 +49,108 @@
           ]
         }
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Advanced Edit",
+      "properties": {
+        "imark.advanced-edit.fenceCompletion": {
+          "type": "boolean",
+          "default": true,
+          "title": "围栏语言补全",
+          "description": "在 ``` 后输入字母时，按前缀弹出语言候选；至少输入一个字符才出现。",
+          "imark": {
+            "kind": "boolean",
+            "section": "代码围栏"
+          }
+        },
+        "imark.advanced-edit.fenceLanguages": {
+          "type": "array",
+          "default": [
+            "mermaid",
+            "javascript",
+            "js",
+            "typescript",
+            "ts",
+            "jsx",
+            "tsx",
+            "python",
+            "py",
+            "cpp",
+            "c++",
+            "c",
+            "csharp",
+            "cs",
+            "java",
+            "go",
+            "rust",
+            "bash",
+            "sh",
+            "shell",
+            "zsh",
+            "powershell",
+            "ps1",
+            "json",
+            "yaml",
+            "yml",
+            "toml",
+            "xml",
+            "html",
+            "css",
+            "scss",
+            "sql",
+            "markdown",
+            "md",
+            "latex",
+            "diff",
+            "dockerfile",
+            "graphql",
+            "kotlin",
+            "swift",
+            "ruby",
+            "rb",
+            "php",
+            "lua",
+            "r",
+            "scala",
+            "dart",
+            "vue",
+            "svelte",
+            "text",
+            "plaintext"
+          ],
+          "title": "语言候选",
+          "description": "围栏语言补全的候选列表，一行一个。清空后不再弹出候选。",
+          "imark": {
+            "kind": "tags",
+            "section": "代码围栏",
+            "placeholder": "输入一个语言，回车添加",
+            "storageFile": "fence-languages.json"
+          }
+        },
+        "imark.advanced-edit.mermaidInit": {
+          "type": "boolean",
+          "default": true,
+          "title": "Mermaid 自动注入 init",
+          "description": "在 ```mermaid 行尾回车时，自动插入一行 %%{init: ...}%%，并让光标落到下一行。",
+          "imark": {
+            "kind": "boolean",
+            "section": "Mermaid"
+          }
+        },
+        "imark.advanced-edit.mermaidFontSize": {
+          "type": "number",
+          "default": 12,
+          "minimum": 6,
+          "maximum": 48,
+          "title": "Mermaid 字号（px）",
+          "description": "自动注入的 init 行使用的字号；只影响这一段图表。",
+          "imark": {
+            "kind": "number",
+            "section": "Mermaid",
+            "showWhen": { "key": "mermaidInit", "value": true }
+          }
+        }
+      }
+    }
   }
 }

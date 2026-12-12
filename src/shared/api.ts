@@ -81,6 +81,8 @@ export interface WindowApi {
   setWindowTitle(name: string | null, dirty: boolean, vaultName?: string | null): void
   /** 让主进程跟着视图调窗口状态:选择页是启动尺寸,编辑器最大化 */
   setWindowView(view: 'picker' | 'editor'): void
+  /** 设置页遮罩打开 / 关闭：窗口控件区域跟着压暗 / 恢复 */
+  setWindowDimmed(dimmed: boolean): void
   /**
    * 告诉主进程界面**实际**用着哪档主题。窗口右上角的系统按钮由主进程画,
    * 必须跟界面同色 —— 以渲染层为准,而不是以设置文件为准。
@@ -191,6 +193,8 @@ export interface WindowApi {
   openExtensionLog(id: string): Promise<void>
   /** 打开扩展清单声明的外部设置文件(如 ~/.claude/settings.json) */
   openExtensionExternalFile(id: string, key: string): Promise<void>
+  /** 打开 list / tags 字段的独立数据文件（声明了 imark.storageFile） */
+  openExtensionStorageFile(id: string, key: string): Promise<void>
   getExtensionContributions(): Promise<ExtensionContributionsSnapshot>
   runExtensionCommand(
     command: string,

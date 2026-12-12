@@ -168,6 +168,19 @@ class LinePlusOverlay {
     return !inNoPlusBlock(state, line.from, line.to)
   }
 
+  /** 这一行的 DOM 是否被折成了零高的结构空行 */
+  private isCollapsedStructuralBlank(view: EditorView, pos: number): boolean {
+    try {
+      const dom = view.domAtPos(pos)
+      const node = dom.node
+      const el =
+        node.nodeType === 1 ? (node as HTMLElement) : (node.parentElement ?? null)
+      return el?.closest('.cm-line')?.classList.contains('cm-md-structural-blank') === true
+    } catch {
+      return false
+    }
+  }
+
   /** 测量阶段:只读,不改 DOM */
   private spot(view: EditorView): PlusSpot {
     const state = view.state
@@ -176,6 +189,13 @@ class LinePlusOverlay {
     // 正在编辑单元格:「+」属于文档行,不属于表格里的这一格
     if (tableCellFocused(view)) return hidden
     if (!this.visible(state, line)) return hidden
+    /*
+     * 点击落在被收紧的结构空行上时,只挪光标,不撑开行、也不画「+」。
+     * 这类行高度是 0,按钮会浮在它上方(文件开头连续空行时最明显,
+     * 看起来像「+」跑到了第一行上面的空白里)。真正要输入时 keydown
+     * 会先撑开这一行,类消失后按钮自然回来。
+     */
+    if (this.isCollapsedStructuralBlank(view, line.from)) return hidden
     /*
      * 用第一个文字行的矩形,而不是整条 .cm-line:折行时按钮要对齐第一行,
      * 不能落到整段中间。coordsAtPos 给的是文字行盒(text-box-trim 之后),

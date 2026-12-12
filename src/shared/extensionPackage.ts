@@ -63,6 +63,7 @@ const FIELD_KINDS: readonly string[] = [
   'boolean',
   'select',
   'list',
+  'tags',
   'directory',
   'targets',
   'endpoints',
@@ -147,6 +148,11 @@ export interface ExtensionFieldMarkdown {
   options?: { value: string; label: string }[]
   /** kind: 'external' 的文件与 JSON 指针 */
   file?: string
+  /**
+   * list / tags 的值单独存到扩展数据目录下的 JSON 文件：设置页照常编辑，
+   * 但 settings.json 里不再保留这一项。
+   */
+  storageFile?: string
   dirEnv?: string
   pointer?: string
   secret?: boolean
@@ -477,6 +483,14 @@ function validateConfigProperties(
     const meta: Record<string, unknown> = rawMeta
     if (meta.kind !== undefined && !FIELD_KINDS.includes(meta.kind as string)) {
       errors.push(`${at}.imark.kind 非法:${String(meta.kind)}`)
+    }
+    if (meta.storageFile !== undefined) {
+      if (
+        typeof meta.storageFile !== 'string' ||
+        !/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.json$/i.test(meta.storageFile)
+      ) {
+        errors.push(`${at}.imark.storageFile 必须是扩展数据目录下的 JSON 文件名`)
+      }
     }
     if (meta.scope !== undefined && meta.scope !== 'global' && meta.scope !== 'workspace') {
       errors.push(`${at}.imark.scope 只能是 global / workspace`)
@@ -1325,6 +1339,7 @@ export function settingsFieldsOf(manifest: ExtensionManifest): PluginField[] {
       default: defaultForProperty(property)
     }
     if (meta.section !== undefined) field.section = meta.section
+    if (meta.storageFile !== undefined) field.storageFile = meta.storageFile
     if (meta.description ?? property.description ?? property.markdownDescription) {
       field.description = meta.description ?? property.description ?? property.markdownDescription
     }

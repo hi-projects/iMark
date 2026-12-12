@@ -340,16 +340,45 @@ function persistedEmptyParagraphs(
     let end = number
     while (blank(end + 1)) end += 1
     const len = end - start + 1
-    if (len >= 3 && content(start - 1) && content(end + 1)) {
-      let recorded = false
-      for (let n = start; n <= end; n++) {
-        if (known.has(state.doc.line(n).from)) {
-          recorded = true
-          break
-        }
+    const leading = start === 1
+    /*
+     * 只要求下面有正文，不再要求上面也有：文件开头的连续空行同样是
+     * 「空段落 / 分隔空行」成对写出来的。
+     *
+     * 配对的含义固定：两条换行 = 一条空段落 + 一条分隔空行；单独的 \n 是
+     * 段内换行，不是分隔空行。
+     *   - 文首没有上一段，从第一条换行开始配对；落单的最后一条换行是段内
+     *     换行的源码，显示成整行；
+     *   - 正文之后，第一条空行已经是上一段的终止分隔，空段落从第二条开始配对。
+     * 例如文首四条换行 = 空段落（整行高）/ 分隔（0 高）/ 空段落 / 分隔；
+     * 正文之后四条换行 = 分隔 / 空段落 / 分隔（与原来的三行组一致）。
+     */
+    if (!content(end + 1)) {
+      number = end
+      continue
+    }
+    if (!leading && (len < 3 || !content(start - 1))) {
+      number = end
+      continue
+    }
+    let recorded = false
+    for (let n = start; n <= end; n++) {
+      if (known.has(state.doc.line(n).from)) {
+        recorded = true
+        break
       }
-      if (!recorded) {
-        for (let i = 2; i <= len - 1; i += 2) out.push(state.doc.line(start + i - 1))
+    }
+    if (!recorded) {
+      if (leading) {
+        /*
+         * 文首按换行配对：每两条换行 = 空段落 / 分隔空行。落单的最后一条
+         * 换行是**段内换行**的源码，也要显示成一整行 —— 不能当成结构分隔
+         * 收紧掉(单独的 \n 永远不是分隔空行)。
+         */
+        for (let i = 0; i < len; i += 2) out.push(state.doc.line(start + i))
+      } else {
+        // 正文之后：第一条空行是上一段的终止分隔，空段落从第二条开始配对
+        for (let i = 1; i + 1 < len; i += 2) out.push(state.doc.line(start + i))
       }
     }
     number = end
@@ -1539,7 +1568,9 @@ export class WysiwygPlugin {
        * 「回车 = 新段」把一条空段落写成「分隔空行 + 空段落行 + 分隔空行」。
        * 编辑期间 emptyParagraphsField 记着它;重开文档后字段是空的、光标也
        * 不在行上,连排空行会被当结构空行折叠 —— 用户敲出来的空行看上去就
-       * "消失"了(源码其实还在)。按同样的三行一组把中间那条认回来。
+       * "消失"了(源码其实还在)。按「两个换行 = 一个空段落」认回来:
+       * 文首从第一条空行开始配对(空段落 / 分隔 / 空段落…);正文之后第一条
+       * 空行是上一段的终止分隔,从第二条开始配对。
        *
        * 只认载入时的那一份(第一次重建时算出来,之后跟着改动平移)。每次重建
        * 都重新扫描的话,编辑期间临时出现的连排空行(行首回车插进来的分隔空行)

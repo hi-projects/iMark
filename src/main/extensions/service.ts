@@ -93,6 +93,11 @@ import {
   type InstallExtensionOutcome
 } from './installer'
 import { extensionDir, extensionLogPath, extensionStorageDir } from './paths'
+import {
+  ensureStorageValue,
+  readStorageValue,
+  writeStorageValue
+} from './storageSettings'
 import { ExtensionLogStore } from './logStore'
 import { ExtensionStateStore } from './stateStore'
 import { WebviewRegistry, type WebviewRecord } from './webviews'
@@ -257,8 +262,16 @@ function normalizeFieldValue(field: PluginField, raw: unknown): unknown {
       if (options.some(option => option.value === value)) return value
       return textOf(field.default) || options[0]?.value || ''
     }
-    case 'list': {
-      const items = Array.isArray(raw) ? raw : []
+    case 'list':
+    case 'tags': {
+      /*
+       * 没保存过时用清单声明的默认值（与设置页显示一致）。显式保存空数组
+       * 仍然得到空列表 —— 用户清空候选就是不要候选，不能悄悄回落到默认。
+       */
+      const fallback = Array.isArray(field.default)
+        ? field.default.filter((item): item is string => typeof item === 'string')
+        : []
+      const items = Array.isArray(raw) ? raw : fallback
       return items
         .filter((item): item is string => typeof item === 'string')
         .map(item => item.trim())
@@ -484,6 +497,8 @@ export class ExtensionService {
     this.savedWebviews = await this.webviewStore.load()
     await cleanupOldDirs()
     await this.reloadEntries()
+    // 旧版本把 storageFile 字段存在 settings.json 里:一次性搬进独立文件
+    await this.migrateStorageFiles()
 
     this.refreshWorkspaceFolders()
     this.settingsUnsubscribe = onSettingsChanged((next, prev) => this.onSettingsChanged(next, prev))
@@ -805,6 +820,12 @@ export class ExtensionService {
     const entry = this.entries.get(id)!
     const field = fieldOf(entry, key)
     if (!field) throw new Error(`扩展 ${id} 没有配置项 ${key}`)
+    if (field.storageFile) {
+      // 独立数据文件：不进 settings.json，但生效值仍通过扩展视图下发
+      await writeStorageValue(id, field.storageFile, normalizeFieldValue(field, value))
+      if (entry.enabled) this.pushConfig(id)
+      return this.getExtensionView(id)
+    }
     const fullKey = `${id}.${field.key}`
     const scope = this.scopeForUpdate(field, target)
     if (scope === 'workspace') {
@@ -2899,6 +2920,60 @@ export class ExtensionService {
     this.scheduleContributions()
   }
 
+  /**
+   * 把旧版存在 settings.json 里的 storageFile 字段搬到独立文件。
+   *
+   * 只在 init() 里调用一次，且在订阅设置变更之前：写完直接替换 this.preferences
+   * 并 saveSettings，不会反过来触发一轮配置推送；搬完就把配置层里的旧键删掉，
+   * settings.json 不再保留这份列表。
+   */
+  private async migrateStorageFiles(): Promise<void> {
+    const preferences = { ...this.preferences }
+    let changed = false
+    for (const entry of this.entries.values()) {
+      const preference = preferences[entry.id]
+      if (!preference) continue
+      const config = preference.config
+      if (!config) continue
+      let nextConfig: Record<string, unknown> | null = null
+      for (const field of entry.descriptor.settingsFields) {
+        if (!field.storageFile) continue
+        const fullKey = `${entry.id}.${field.key}`
+        if (!Object.prototype.hasOwnProperty.call(config, fullKey)) continue
+        // 文件已经有内容时以文件为准，只清掉配置层里的旧键
+        if (readStorageValue(entry.id, field.storageFile) === undefined) {
+          await writeStorageValue(
+            entry.id,
+            field.storageFile,
+            normalizeFieldValue(field, config[fullKey])
+          )
+        }
+        if (!nextConfig) nextConfig = { ...config }
+        delete nextConfig[fullKey]
+      }
+      if (nextConfig) {
+        preferences[entry.id] = { ...preference, config: nextConfig }
+        changed = true
+      }
+    }
+    if (!changed) return
+    this.preferences = preferences
+    await saveSettings({ extensions: preferences })
+  }
+
+  /**
+   * 打开字段的独立数据文件前的准备：文件不存在时先把当前生效值落盘。
+   * 返回文件绝对路径；字段没有声明 storageFile 时抛错。
+   */
+  async ensureStorageFile(id: string, key: string): Promise<string> {
+    const entry = this.entries.get(id)
+    if (!entry) throw new Error(`扩展 ${id} 未安装`)
+    const field = fieldOf(entry, key)
+    if (!field?.storageFile) throw new Error(`扩展 ${id} 的配置项 ${key} 不是独立数据文件`)
+    const value = this.configFor(entry)[`${id}.${field.key}`]
+    return ensureStorageValue(id, field.storageFile, value)
+  }
+
   /** 给桥接层/验收用：重新扫描安装目录（升级、手工拷贝目录之后） */
   async refreshInstalled(): Promise<void> {
     await this.reloadEntries()
@@ -2938,9 +3013,16 @@ export class ExtensionService {
     const config: Record<string, unknown> = {}
     for (const field of entry.descriptor.settingsFields) {
       const fullKey = `${entry.id}.${field.key}`
-      const raw = Object.prototype.hasOwnProperty.call(overrides, fullKey)
-        ? overrides[fullKey]
-        : global[fullKey]
+      /*
+       * 声明了 storageFile 的字段以独立 JSON 文件为唯一事实：文件不存在
+       * 或读不出来时 normalizeFieldValue 会落回清单默认值，不会去读
+       * settings.json 里的旧值。
+       */
+      const raw = field.storageFile
+        ? readStorageValue(entry.id, field.storageFile)
+        : Object.prototype.hasOwnProperty.call(overrides, fullKey)
+          ? overrides[fullKey]
+          : global[fullKey]
       config[fullKey] = normalizeFieldValue(field, raw)
     }
     return config

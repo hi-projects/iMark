@@ -343,7 +343,7 @@ detectProxy(proxy?: GitProxyConfig): Thenable<GitProxyReport>
 
 | 字段 | 说明 |
 |---|---|
-| `kind` | 字段形态：`text` / `textarea` / `password` / `number` / `boolean` / `select` / `list` / `directory` / `targets` / `endpoints` / `external`；`directory` 点击弹出系统文件夹选择器，留空时显示扩展默认数据目录 |
+| `kind` | 字段形态：`text` / `textarea` / `password` / `number` / `boolean` / `select` / `list` / `tags` / `directory` / `targets` / `endpoints` / `external`；`list` 一行一个值，`tags` 把值排成可删除的标签（适合语言候选这类短列表）；`directory` 点击弹出系统文件夹选择器，留空时显示扩展默认数据目录 |
 | `label` | 字段标题；缺省用 `title` 或短键名 |
 | `description` | 字段说明 |
 | `section` | 分组标题；相邻同名字段归到一组 |
@@ -357,6 +357,7 @@ detectProxy(proxy?: GitProxyConfig): Thenable<GitProxyReport>
 | `targetSecret` | `targets` / `endpoints` 每行独立密钥的标签与占位 |
 | `single` | `targets` 只允许一行：隐藏「添加/删除」，空列表也显示一行可编辑的空表单 |
 | `projectGit` | `targets` + `single: true`：字段读写**当前仓库的项目 Git 远端**（与克隆、仓库选择页的「Git 设置」同一份配置），而不是扩展自己的配置层 |
+| `storageFile` | `list` / `tags` 的值单独存到扩展数据目录（`extensions-data/<id>/`）下的这个 JSON 文件；`settings.json` 里不再保存该字段。文件缺失时回落到清单默认值，标题旁会出现打开该文件的图标 |
 | `scope` | `global`（默认）或 `workspace` |
 | `file` / `dirEnv` / `pointer` / `secret` | 仅 `kind: "external"`，见 §5.3 |
 

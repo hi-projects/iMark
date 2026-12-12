@@ -549,7 +549,18 @@ function styleBlockPair(ctx: RuleContext, node: SyntaxNode): void {
     (node.name === 'MathBlock' && isPendingMathFence(ctx, node))
   ) {
     const prevBlockKind = prev ? blockKindOf(ctx, prev) : null
-    if (prevBlockKind === 'body' && !startsParagraphLine(ctx, node.from)) return
+    /*
+     * 上一行不是空行、而且属于正文或列表时，这一行在敲出完整围栏之前是
+     * 上一段 / 列表项的 lazy continuation —— 它本来没有块间距。等到围栏成立
+     * 再补配对 padding，第三个反引号落下的瞬间整行会往下跳一档。
+     * 列表（`- 项目` 后直接换行写 ```）是实际遇到的例子。
+     */
+    if (
+      (prevBlockKind === 'body' || prevBlockKind === 'list') &&
+      !startsParagraphLine(ctx, node.from)
+    ) {
+      return
+    }
   }
   /*
    * 语法树里上面最近的块,可能隔着一条用户回车建出来的空段落(它不是语法
@@ -565,8 +576,13 @@ function styleBlockPair(ctx: RuleContext, node: SyntaxNode): void {
    * 底色撑出一块空白 —— 上方看着贴住正文、下方却空出一档。这种情况把间距
    * 改做在上一块末行的 padding-bottom 上(有色块的背景外面),两侧观感才对称。
    * 其余配对一律做在下方块首行的 padding-top 上。
+   *
+   * 图表块同样算「有底色」:渲染态的宿主行虽然透明,但源码态的围栏行是带
+   * 代码底色的普通行 —— 间距若留在首行 padding-top 上,调间距只会把围栏文字
+   * 往下推,色块顶边纹丝不动(底色把间距吃掉了)。挂到上一块末行后,色块和
+   * 文字一起移动,两种形态的距离才一致。
    */
-  if ((kind === 'code' || kind === 'math') && (prev || emptyLine !== null)) {
+  if ((kind === 'code' || kind === 'math' || kind === 'mermaid') && (prev || emptyLine !== null)) {
     // 下侧配对单独命名:上一块末行本身可能还挂着它自己的上侧配类
     // (`cm-md-<x>-body`),两者共用 `cm-md-<x>-code` 会互相覆盖 padding-top
     const prevLine = emptyLine !== null ? ctx.doc.lineAt(emptyLine) : ctx.doc.lineAt(prev!.to)
@@ -1082,7 +1098,12 @@ function isPendingFence(ctx: RuleContext, code: SyntaxNode): boolean {
  * 判定与段落首 / 末行一致:上一行是空行(或文首)才是首行,下一行是空行
  * (或文末)才是末行。夹在段中的续行两侧都不裁 —— 裁了反而会往上跳。
  */
-function trimParagraphEdge(ctx: RuleContext, line: Line, quote?: SyntaxNode): void {
+function trimParagraphEdge(
+  ctx: RuleContext,
+  line: Line,
+  quote?: SyntaxNode,
+  pendingBlock = false
+): void {
   const pairedAt = (pos: number): boolean => ctx.blockKindAt(pos) !== null
   const blank = (n: number): boolean => {
     if (n < 1 || n > ctx.doc.lines) return true
@@ -1114,9 +1135,23 @@ function trimParagraphEdge(ctx: RuleContext, line: Line, quote?: SyntaxNode): vo
   }
   const startsParagraph = blank(line.number - 1)
   const endsParagraph = blank(line.number + 1)
-  const above = startsParagraph ? blockAt(line.number - 1, -1) : null
+  /*
+   * 待定围栏 / 公式标记本身是一个新块，但敲下最后一个标记之前这一行可能
+   * 还是上一段正文的续行。顶部裁切必须和「上一行是段落续行」时的样子保持
+   * 一致：否则第三个反引号 / `$$` 落下的瞬间行盒长高半份行距，整行往下跳。
+   * 上一行属于其他顶层块（标题 / 列表 / 引用 / 代码块…）时，说明这一行本来
+   * 就是新段落的起点，照常按段首裁。
+   */
+  const previousNode =
+    pendingBlock && !startsParagraph ? ctx.blockAt(ctx.doc.line(line.number - 1).from) : null
+  // 正文续行与列表项的 lazy continuation:敲围栏之前这两类行都没有段首裁切
+  const previousIsParagraphContinuation =
+    previousNode === 'Paragraph' || previousNode === 'BulletList' || previousNode === 'OrderedList'
+  const above = blockAt(line.number - 1, -1)
   const below = endsParagraph ? blockAt(line.number + 1, 1) : null
-  const top = startsParagraph && (!above || pairedAt(above.from))
+  const top =
+    (pendingBlock ? !previousIsParagraphContinuation : startsParagraph) &&
+    (!above || pairedAt(above.from))
   const bottom = endsParagraph && (!below || pairedAt(below.from))
   const cls = [top ? 'cm-md-para-trim-top' : '', bottom ? 'cm-md-para-trim-bottom' : '']
     .filter(Boolean)
@@ -1443,7 +1478,7 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
       const code = node.node
       // 刚敲出来的围栏先别渲染成代码块,否则后面的正文会立刻被吞进去
       if (isPendingFence(ctx, code)) {
-        trimParagraphEdge(ctx, ctx.doc.lineAt(code.from))
+        trimParagraphEdge(ctx, ctx.doc.lineAt(code.from), undefined, true)
         return false
       }
       // 相邻代码块 → 文件标签页。整组装饰只由视口里最靠前的那一块生成,
@@ -1647,7 +1682,7 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
     case 'MathBlock': {
       // 刚敲出来的 `$$` / `\[` 先按普通文本显示,回车补全后再当公式块
       if (node.name === 'MathBlock' && isPendingMathFence(ctx, node.node)) {
-        trimParagraphEdge(ctx, ctx.doc.lineAt(node.from))
+        trimParagraphEdge(ctx, ctx.doc.lineAt(node.from), undefined, true)
         return false
       }
       const content = mathContentRange(node.node)

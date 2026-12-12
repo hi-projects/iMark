@@ -133,6 +133,7 @@ const api = {
   setWindowTitle: (name: string | null, dirty: boolean, vaultName?: string | null): void =>
     ipcRenderer.send(IPC.SetTitle, { name, dirty, vaultName }),
   setWindowView: (view: 'picker' | 'editor'): void => ipcRenderer.send(IPC.SetView, view),
+  setWindowDimmed: (dimmed: boolean): void => ipcRenderer.send(IPC.SetDimmed, dimmed),
   /** 报告界面实际用的主题:窗口右上角的系统按钮跟着它换色 */
   setWindowTheme: (theme: Theme): void => ipcRenderer.send(IPC.SetTheme, theme),
   setDocDirty: (dirty: boolean, dirtyNames: string[] = []): void =>
@@ -213,6 +214,8 @@ const api = {
   openExtensionLog: (id: string): Promise<void> => request(IPC.ExtensionLogOpen, id),
   openExtensionExternalFile: (id: string, key: string): Promise<void> =>
     request(IPC.ExtensionExternalOpen, { id, key }),
+  openExtensionStorageFile: (id: string, key: string): Promise<void> =>
+    request(IPC.ExtensionStorageOpen, { id, key }),
   /** 首次挂载时主动要一次贡献点快照(不必等下一次变更) */
   getExtensionContributions: (): Promise<ExtensionContributionsSnapshot> =>
     request(IPC.ExtensionContribGet),
