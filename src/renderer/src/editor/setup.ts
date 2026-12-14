@@ -1,5 +1,6 @@
 import { Compartment, EditorState, type Extension } from '@codemirror/state'
-import { EditorView, drawSelection, keymap, type ViewUpdate } from '@codemirror/view'
+import { EditorView, keymap, type ViewUpdate } from '@codemirror/view'
+import { drawSelectionAligned } from './selection'
 import { completionKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { syntaxHighlighting } from '@codemirror/language'
@@ -100,6 +101,16 @@ export function setEditorUpdateObserver(fn: ((update: ViewUpdate) => void) | nul
   updateObserver = fn
 }
 
+/**
+ * 阅读位置(选区 / 滚动)变化观察者,用于会话位置写盘的防抖。
+ * 与 updateObserver 分开:桥只关心文档/选区协议,位置持久化不依赖桥是否就绪。
+ */
+let viewActivityObserver: ((view: EditorView) => void) | null = null
+
+export function setEditorViewActivityObserver(fn: ((view: EditorView) => void) | null): void {
+  viewActivityObserver = fn
+}
+
 /** 扩展组装:换行 / 历史 / markdown(GFM+嵌套语言) / WYSIWYG / 键位 */
 export function buildExtensions(
   onDocChange: (view: EditorView) => void,
@@ -114,7 +125,7 @@ export function buildExtensions(
     EditorState.transactionFilter.of(tr => emptyFenceDeleteFilter(tr)),
     // 空公式块的 `$$` / `\[` 定界符删掉一个字符,整块一起删
     EditorState.transactionFilter.of(tr => emptyMathBlockDeleteFilter(tr)),
-    drawSelection(),
+    drawSelectionAligned(),
     editorTheme,
     history(),
     // base 必须显式给 markdownLanguage:markdown() 默认 base 是 commonmarkLanguage,
@@ -174,7 +185,17 @@ export function buildExtensions(
     EditorView.updateListener.of(update => {
       if (update.docChanged) onDocChange(update.view)
       // 桥只关心「文档变了」与「选区变了」;一次事务里两者都发生也只通知一次
-      if (update.docChanged || update.selectionSet) updateObserver?.(update)
+      if (update.docChanged || update.selectionSet) {
+        updateObserver?.(update)
+        viewActivityObserver?.(update.view)
+      }
+    }),
+    // 滚动不产生事务,单独监听滚动容器的 scroll 事件
+    EditorView.domEventHandlers({
+      scroll(_event, view) {
+        viewActivityObserver?.(view)
+        return false
+      }
     }),
     // 滚动/选区变化时跟随高亮大纲激活项。
     // 滚动本身由 outlineFollower 逐帧结算;这里管的是视口范围/文档/选区变化。

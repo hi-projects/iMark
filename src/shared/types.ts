@@ -45,6 +45,21 @@ export interface DefaultEditorStatus {
  */
 export type AutoSaveMode = 'off' | 'afterDelay' | 'onFocusChange' | 'onWindowChange'
 
+/**
+ * 文档内的阅读位置(用于跨重启恢复会话)。
+ *
+ * 选区用文档偏移保存;滚动位置沿用 CodeMirror scrollSnapshot 的表示:
+ * 顶部参考行的文档偏移 + 该行顶相对视口顶的偏移(px, 可负) + 横向滚动。
+ * 恢复时若正文比记录短,偏移会被夹回文档末尾。
+ */
+export interface DocumentPosition {
+  anchor: number
+  head: number
+  scrollAnchor: number
+  scrollYMargin: number
+  scrollLeft: number
+}
+
 export interface Settings {
   theme: Theme
   /** 侧栏大纲是否可见 */
@@ -66,6 +81,11 @@ export interface Settings {
    * 这个数组是「还有哪些页开着」。
    */
   openFiles: string[]
+  /**
+   * 每个仓库内文档上次离开时的阅读位置:绝对路径 → 选区与滚动快照。
+   * 只保留当前会话里打开的文件;关标签 / 回到选择页时随会话一起清理。
+   */
+  docPositions: Record<string, DocumentPosition>
   /** 自动保存方式(设置面板「编辑器」页) */
   autoSaveMode: AutoSaveMode
   /**
@@ -81,7 +101,7 @@ export interface Settings {
   editorFontSize: number
   /**
    * 正文行间距(档,1 档 = 正文字号):同一段里行与行之间额外留出的空白(含折行)。
-   * 实际行高 = 1 个字号 + 这一档。设置面板「外观 → 样式」里可调;
+   * 实际行高 = 1 个字号 + 这一档(下限 1.25 个字号)。设置面板「外观 → 样式」里可调;
    * 标题有自己的行高,代码块 / 公式块也有各自的行距,都不受它影响。
    */
   lineSpace: number

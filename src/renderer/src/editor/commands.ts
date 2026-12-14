@@ -1281,12 +1281,14 @@ function fencePrefix(prefix: string): string {
 }
 
 /**
- * ```mermaid 的回车补全:在开围栏与光标空行之间插入一行 Mermaid init。
+ * ```mermaid 的回车补全:在开围栏与光标空行之间插入 Mermaid frontmatter。
  *
- * 只有 Advanced Edit 启用且打开「Mermaid 自动注入 init」时返回内容；字号
- * 也来自同一份设置。返回 null 时沿用原来的空块补全。
+ * 只有 Advanced Edit 启用且打开「Mermaid 自动注入 frontmatter」时返回内容；字号
+ * 也来自同一份设置。字号用 frontmatter 的 config.themeVariables 设置，
+ * 同时关掉 markdown 自动换行并放宽流程图节点宽度，让英文标签保持在一行内。
+ * 返回 null 时沿用原来的空块补全。
  */
-function mermaidInitLine(line: Line, opener: FenceOpener): string | null {
+function mermaidFrontmatterLines(line: Line, opener: FenceOpener): string[] | null {
   const config = fenceToolsConfig()
   if (!config.enabled || !config.mermaidInit) return null
   const rest = line.text.slice(opener.prefix.length)
@@ -1295,7 +1297,16 @@ function mermaidInitLine(line: Line, opener: FenceOpener): string | null {
   if (!info) return null
   const language = info.split(/\s+/)[0]?.toLowerCase()
   if (language !== 'mermaid') return null
-  return `%%{init: {"themeVariables": {"fontSize": "${config.mermaidFontSize}px"}}}%%`
+  return [
+    '---',
+    'config:',
+    '  themeVariables:',
+    `    fontSize: "${config.mermaidFontSize}px"`,
+    '  markdownAutoWrap: false',
+    '  flowchart:',
+    '    wrappingWidth: 10000',
+    '---'
+  ]
 }
 
 export function completeFenceOnEnter(view: EditorView): boolean {
@@ -1312,19 +1323,18 @@ export function completeFenceOnEnter(view: EditorView): boolean {
   const opener = fenceAtLineStart(state, line)
   if (!opener) return false
   const prefix = fencePrefix(opener.prefix)
-  const init = mermaidInitLine(line, opener)
-  if (init) {
+  const frontmatter = mermaidFrontmatterLines(line, opener)
+  if (frontmatter) {
     /*
-     * ```mermaid 的块里先写 init,再留一条空行给图表正文:
-     *   开围栏 / init / ▮ / 闭合围栏
-     * 光标落在 init 下面那条空行上,用户直接开始写流程图。
+     * ```mermaid 的块里先写 frontmatter,再留一条空行给图表正文:
+     *   开围栏 / --- … --- / ▮ / 闭合围栏
+     * 光标落在 frontmatter 下面那条空行上,用户直接开始写流程图。
      */
-    const insert = `\n${prefix}${init}\n${prefix}\n${prefix}${opener.close}`
+    const block = frontmatter.map(text => `${prefix}${text}`).join('\n')
+    const insert = `\n${block}\n${prefix}\n${prefix}${opener.close}`
     view.dispatch({
       changes: { from: pos, insert },
-      selection: EditorSelection.cursor(
-        pos + 1 + prefix.length + init.length + 1 + prefix.length
-      ),
+      selection: EditorSelection.cursor(pos + 1 + block.length + 1 + prefix.length),
       scrollIntoView: true,
       userEvent: 'input'
     })

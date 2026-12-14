@@ -1,6 +1,6 @@
 # Advanced Edit
 
-Advanced Edit 提供三类编辑增强：行首表格插入、代码围栏语言补全、Mermaid init 自动注入。
+Advanced Edit 提供三类编辑增强：行首表格插入、代码围栏语言补全、Mermaid frontmatter 自动注入。
 前者的按钮/菜单/对话框由**宿主**绘制，扩展只负责把行数/列数变成一段 Markdown 文本；
 后两者作用在编辑器的输入路径上，设置项集中在「设置 → 扩展 → Advanced Edit」。
 
@@ -17,23 +17,31 @@ Advanced Edit 提供三类编辑增强：行首表格插入、代码围栏语言
   `extensions-data/imark.advanced-edit/fence-languages.json` 里，不写进 `settings.json`；
   点「语言候选」标题右侧的文件图标可以直接打开它；
 - 选中后只替换语言前缀；补全弹窗开着时，Enter 接受候选并**立即补全代码块**
-  （插入空行与闭合围栏，mermaid 还会插入 init 行），↑ / ↓ 选择，Esc 关闭；
+  （插入空行与闭合围栏，mermaid 还会插入 frontmatter 配置块），↑ / ↓ 选择，Esc 关闭；
 - 清空候选列表或关掉「围栏语言补全」后不再弹出。
 
-## Mermaid init 自动注入
+## Mermaid frontmatter 自动注入
 
-在 `` ```mermaid `` 行尾按回车补全代码块时，自动插入一行 init 指令：
+在 `` ```mermaid `` 行尾按回车补全代码块时，自动插入一段 YAML frontmatter：
 
 ````markdown
 ```mermaid
-%%{init: {"themeVariables": {"fontSize": "12px"}}}%%
+---
+config:
+  themeVariables:
+    fontSize: "12px"
+  markdownAutoWrap: false
+  flowchart:
+    wrappingWidth: 10000
+---
 ▮
 ```
 ````
 
 - 字号来自设置里的「Mermaid 字号（px）」，只影响这一段图表；
-- 关掉「Mermaid 自动注入 init」后恢复普通的空块回车行为；
-- 引用 / 列表里的 Mermaid 围栏同样生效，init 行会带上同样的容器前缀。
+- 同时写入不换行配置（关闭 markdown 自动换行、放宽流程图节点宽度），让英文标签保持在一行内显示；
+- 关掉「Mermaid 自动注入 frontmatter」后恢复普通的空块回车行为；
+- 引用 / 列表里的 Mermaid 围栏同样生效，frontmatter 每行都会带上同样的容器前缀。
 
 ## 怎么用
 

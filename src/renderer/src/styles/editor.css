@@ -61,12 +61,13 @@
 
 /* 字号走 CSS 变量(设置面板「编辑器」页里可调):标题、代码块按 em 跟着缩。
    行高 = 1 个字号(文字自身的高度) + 「行间距」档位;没设过时按默认 1 档(= 2em)。
+   下限 1.25em:中文字形比 1em 行盒略满,0 档不能把字形压得上下相撞或被裁。
    标题有自己的 1.4 倍行高,不受它影响。 */
 .cm-editor .cm-scroller.cm-scroller {
   font-family: var(--font-text);
   /* 正文字号就是设置里的值,所见即所得(见 tokens.css) */
   font-size: var(--editor-body-size);
-  line-height: calc(1 + var(--editor-line-space, 1));
+  line-height: max(1.25, calc(1 + var(--editor-line-space, 1)));
 }
 
 /*
@@ -132,13 +133,13 @@
  * 标题 / 代码 / 公式源码的规则在后面,会按更内层的块覆盖这里的行高。
  */
 .cm-md-list-line {
-  line-height: calc(1em + var(--editor-body-size) * var(--editor-list-line-space, 1));
+  line-height: max(1.25, calc(1 + var(--editor-list-line-space, 1)));
 }
 
 .cm-md-quote {
   position: relative;
   margin-left: 1em;
-  line-height: calc(1em + var(--editor-body-size) * var(--editor-quote-line-space, 1));
+  line-height: max(1.25, calc(1 + var(--editor-quote-line-space, 1)));
 }
 
 .cm-md-quote::before {
@@ -287,8 +288,9 @@
   border-left: 1.25em solid transparent;
   /* 代码块内部行距独立于正文:「块内间距 → 代码块行距」写这个变量。
      多出来的一档按**正文字号**算(1 档 = 15px),不是按 0.92em 的代码字号 ——
-     与设置里的「档 · px」读数、以及块间距的尺子保持同一个含义。 */
-  line-height: calc(1em + var(--editor-body-size) * var(--editor-code-line-space, 1));
+     与设置里的「档 · px」读数、以及块间距的尺子保持同一个含义。
+     下限 1.25em 与正文一致:0 档时字形仍有完整行盒。 */
+  line-height: max(1.25em, calc(1em + var(--editor-body-size) * var(--editor-code-line-space, 1)));
 }
 
 /*
@@ -703,7 +705,7 @@
  * 段落首行上侧 / 末行下侧面向另一个顶层块时,把行盒里的半份行距裁掉
  * (类由 rules.ts 的 styleParagraphTrim 挂上,文首 / 文末也算)。
  *
- * 行盒高 = (1 + 行间距档) × 字号,多出来的那一份在文字上下各分一半。
+ * 行盒高 = max(1.25, 1 + 行间距档) × 字号,多出来的那一份在文字上下各分一半。
  * 两段相邻时,上一段末行的下半份 + 下一段首行的上半份会叠在配对间距的
  * padding-top 外面 —— 行间距越大,段与段拉得越开,「段间距」就管不住它了。
  * 段落挨着标题 / 代码 / 列表 / 引用 / 图片时同理:那半份行距也会把正文与
@@ -1315,7 +1317,7 @@
  */
 .cm-md-math-display .katex-html,
 .cm-md-math-preview .katex-html {
-  line-height: calc(1em + var(--editor-body-size) * var(--editor-math-line-space, 1));
+  line-height: max(1.25em, calc(1em + var(--editor-body-size) * var(--editor-math-line-space, 1)));
 }
 
 /* 多行公式的后续行为空并折叠高度 */
@@ -1346,8 +1348,8 @@
   background: var(--bg-codeblock);
   border-left: 1.25em solid transparent;
   /* 公式源码行的行距走「块内间距 → 公式块行距」,不再跟随正文行间距。
-     一档同样按正文字号算 */
-  line-height: calc(1em + var(--editor-body-size) * var(--editor-math-line-space, 1));
+     一档同样按正文字号算;下限 1.25em 避免 0 档时字形贴在一起 */
+  line-height: max(1.25em, calc(1em + var(--editor-body-size) * var(--editor-math-line-space, 1)));
 }
 
 .cm-md-math-src-line::before {

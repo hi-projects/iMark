@@ -238,7 +238,7 @@ export async function showVaultPicker(): Promise<void> {
   // 恢复一批用户在界面上已经关掉的文档。调用方负责先处理脏文档。
   clearTabs()
   appStore.view = 'picker'
-  await api.saveSettings({ lastFile: null, openFiles: [] })
+  await api.saveSettings({ lastFile: null, openFiles: [], docPositions: {} })
 }
 
 /**
@@ -281,7 +281,7 @@ export async function setSkipVaultPicker(skip: boolean): Promise<void> {
  */
 export async function restoreLastDocument(
   vaultPath: string,
-  settings: Pick<Settings, 'lastFile' | 'openFiles'>
+  settings: Pick<Settings, 'lastFile' | 'openFiles' | 'docPositions'>
 ): Promise<void> {
   await restoreSession(vaultPath, settings)
 }

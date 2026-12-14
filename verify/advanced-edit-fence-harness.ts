@@ -2,7 +2,7 @@
  * Advanced Edit:围栏语言补全 + Mermaid init 注入。
  *
  * 覆盖:设置项与语言候选默认值、只敲 ``` 不弹、前缀过滤、Enter 接受候选、
- * ```mermaid 回车插入 init 行并让光标落到下一行空行。
+ * ```mermaid 回车插入 frontmatter 配置块并让光标落到下一行空行。
  *
  * 跑法:xvfb-run -a node verify/run.mjs advanced-edit-fence
  */
@@ -124,7 +124,7 @@ async function main(): Promise<void> {
   console.log('viaPicker', JSON.stringify(viaPicker))
   check(
     '在候选里回车:一次补全出代码块',
-    viaPicker.includes('```mermaid') && viaPicker.includes('%%{init'),
+    viaPicker.includes('```mermaid') && viaPicker.includes('---\nconfig:'),
     JSON.stringify(viaPicker)
   )
   check('在候选里回车:光标落在块内', (await evalJs<string>(`document.querySelector('.cm-content')?.textContent || ''`)).length >= 0)
@@ -155,8 +155,19 @@ async function main(): Promise<void> {
   const text = docMirror()
   console.log('docText', JSON.stringify(text))
   const lines = text.split('\n')
-  check('回车后插入 init 行', lines[1] === '%%{init: {"themeVariables": {"fontSize": "12px"}}}%%', JSON.stringify(lines))
-  check('init 下面留一条空行', lines[2] === '' && lines[3] === '```', JSON.stringify(lines))
+  check(
+    '回车后插入 frontmatter 配置块',
+    lines[1] === '---' &&
+      lines[2] === 'config:' &&
+      lines[3] === '  themeVariables:' &&
+      lines[4] === '    fontSize: "12px"' &&
+      lines[5] === '  markdownAutoWrap: false' &&
+      lines[6] === '  flowchart:' &&
+      lines[7] === '    wrappingWidth: 10000' &&
+      lines[8] === '---',
+    JSON.stringify(lines)
+  )
+  check('frontmatter 下面留一条空行', lines[9] === '' && lines[10] === '```', JSON.stringify(lines))
   const cursor = await evalJs<{ text: string; prev: string }>(`
     (() => {
       const cursor = document.querySelector('.cm-cursor')?.getBoundingClientRect()
@@ -165,7 +176,7 @@ async function main(): Promise<void> {
       const index = lines.findIndex(el => { const r = el.getBoundingClientRect(); return cursor.top >= r.top - 1 && cursor.top <= r.bottom + 1 })
       return { text: lines[index]?.textContent ?? '', prev: lines[index - 1]?.textContent ?? '' }
     })()`)
-  check('光标落在 init 下一行的空行', cursor.text === '' && cursor.prev.includes('%%{init'), JSON.stringify(cursor))
+  check('光标落在 frontmatter 下一行的空行', cursor.text === '' && cursor.prev.includes('---'), JSON.stringify(cursor))
 
   // 非 mermaid 语言：回车同样一次补全代码块，但不注入 init
   await writeFile(note, '', 'utf8')
@@ -188,7 +199,7 @@ async function main(): Promise<void> {
   const cppDoc = docMirror()
   console.log('cppDoc', JSON.stringify(cppDoc))
   check('选择 c++ 后一次补全出代码块', cppDoc === '```c++\n\n```', JSON.stringify(cppDoc))
-  check('非 mermaid 不注入 init', !cppDoc.includes('%%{init'), JSON.stringify(cppDoc))
+  check('非 mermaid 不注入 frontmatter', !cppDoc.includes('---'), JSON.stringify(cppDoc))
 
   console.log(`\n${fail === 0 ? '全部通过' : '有失败项'}:${pass} 通过,${fail} 失败`)
   app.exit(fail === 0 ? 0 : 1)

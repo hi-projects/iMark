@@ -244,7 +244,26 @@ export function createMainWindow(
     if (!app.isPackaged) {
       console.log(`[iMark] 窗口 close 事件 closing=${closing} dirty=${dirty}`)
     }
-    if (closing || !dirty) return
+    if (closing) return
+    /*
+     * 没有脏文档也要让渲染层收一次尾:把当前文档的选区 / 滚动位置写进会话设置,
+     * 下次启动恢复会话时才能回到关闭前的位置。渲染层没加载完(或崩溃)时不拦,
+     * 照旧直接关;加载完的正常路径等它 notifySaveDone 后再放行。
+     */
+    if (!dirty) {
+      if (mainWindow!.webContents.isLoading()) return
+      e.preventDefault()
+      if (pendingSave) return
+      pendingSave = true
+      mainWindow!.webContents.send(IPC.SaveBeforeClose)
+      forceCloseTimer = setTimeout(() => {
+        forceCloseTimer = null
+        pendingSave = false
+        closing = true
+        mainWindow?.destroy()
+      }, 1500)
+      return
+    }
     e.preventDefault()
     // 原生保存对话框自身会再次派发 close 事件,靠 pendingSave 防递归
     if (pendingSave) {
