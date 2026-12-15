@@ -178,6 +178,21 @@ function isPendingHeading(ctx: RuleContext, node: SyntaxNode): boolean {
 }
 
 /**
+ * 顶层 ATX 标题前面带了空格(如 ` ## 标题`)。
+ *
+ * CommonMark 允许 `#` 前有 0–3 个空格缩进,但编辑区里顶格才算标题:带前导
+ * 空格的 `##` 按正文显示(`#` 原样露出、不套标题字号/间距),否则用户只是
+ * 多敲了一个空格,整行就突然变成标题。引用 / 列表里的 `> #`、`- #` 属于
+ * 容器前缀,不算这里的缩进。
+ */
+function isIndentedHeading(ctx: RuleContext, node: SyntaxNode): boolean {
+  if (!node.name.startsWith('ATXHeading')) return false
+  if (node.parent?.name !== 'Document') return false
+  const line = ctx.doc.lineAt(node.from)
+  return node.from > line.from
+}
+
+/**
  * 隐藏标记字符(replace 装饰同时进入 atomicRanges,方向键整体跳过)。
  * CM 不允许扩展提供跨行 replace,跨行会直接抛 RangeError 并把视图 DOM 搞坏,
  * 所以这里兜底拦掉(少数多行语法如跨行链接的 `](url` 段只能保持源码态)。
@@ -467,8 +482,8 @@ export function blockKindOf(ctx: RuleContext, node: SyntaxNode): BlockKind | nul
     case 'ATXHeading4':
     case 'ATXHeading5':
     case 'ATXHeading6':
-      // 只有 # 还没补空格:版式还是正文,配对间距也按正文算
-      return isPendingHeading(ctx, node) ? 'body' : 'heading'
+      // 只有 # 还没补空格 / 顶层标题前带空格:版式还是正文,配对间距也按正文算
+      return isPendingHeading(ctx, node) || isIndentedHeading(ctx, node) ? 'body' : 'heading'
     case 'SetextHeading1':
     case 'SetextHeading2':
       return 'heading'
@@ -1333,7 +1348,7 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
        * 还没敲空格:先按普通正文段落排版(含边界裁切),标记字符照常可见。
        * 补上空格后下一轮重建才会变成标题 —— 不让一次按键把整行撑成标题。
        */
-      if (isPendingHeading(ctx, node.node)) {
+      if (isPendingHeading(ctx, node.node) || isIndentedHeading(ctx, node.node)) {
         styleParagraphTrim(ctx, node.node)
         return // 下钻:HeaderMark 需要决定露不露出 #
       }
@@ -1354,8 +1369,12 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
       const parent = node.node.parent
       if (!parent) return
       if (parent.name.startsWith('ATXHeading')) {
-        // 还没成标题(只有 #):标记必须一直看得见,光标移到别处也不能藏
-        if (!isPendingHeading(ctx, parent) && lineUntouched(ctx, node.from)) {
+        // 还没成标题(只有 # / 顶层标题前有空格):标记必须一直看得见,光标移到别处也不能藏
+        if (
+          !isPendingHeading(ctx, parent) &&
+          !isIndentedHeading(ctx, parent) &&
+          lineUntouched(ctx, node.from)
+        ) {
           hide(ctx, node.from, endOfTrailingSpaces(ctx.doc, node.to))
         }
       } else if (parent.name === 'SetextHeading2' && ctx.doc.sliceString(node.from, node.to) === '-') {
@@ -1457,16 +1476,6 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
         if (needsAutoSpace(before, head)) cls += ' cm-md-inlinecode-space-before'
         if (needsAutoSpace(after, tail)) cls += ' cm-md-inlinecode-space-after'
         addMark(ctx, node.from, node.to, cls)
-        /*
-         * 行内代码里的半角括号同样按字形微调抬高(见 build.ts 的括号说明):
-         * 代码块本体不动,只有行内代码这一处需要和正文的汉字对齐。
-         */
-        const codeText = ctx.doc.sliceString(first.to, last.from)
-        for (let i = 0; i < codeText.length; i++) {
-          const ch = codeText[i]!
-          if (ch !== '(' && ch !== ')') continue
-          addMark(ctx, first.to + i, first.to + i + 1, 'cm-md-paren-align')
-        }
       }
       return // CodeMark 子节点单独处理
     }

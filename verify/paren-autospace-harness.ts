@@ -216,7 +216,7 @@ async function main(): Promise<void> {
     src.codeCls.includes('cm-md-inlinecode-space-after') && (src.gapTick ?? 0) > 1.5,
     JSON.stringify(src)
   )
-  check('括号在两种状态下都做了垂直微调', src.nudge >= 4, String(src.nudge))
+  check('括号不做垂直微调', src.nudge === 0, String(src.nudge))
   check(
     '英文与括号之间也补空隙',
     r.englishGaps.includes('(') && r.englishGaps.includes(')') && (r.gapEnglish ?? 0) > 0.5,

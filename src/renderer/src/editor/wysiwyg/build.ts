@@ -24,6 +24,23 @@ import { api } from '../../services/api'
 
 const MAX_RETRY = 20
 
+/**
+ * pos 所在行所属的顶层语法节点。
+ *
+ * 不能直接 `resolveInner(line.from, 1)`:Lezer 的 Paragraph 等节点从行内第一个
+ * 非空白字符开始,行首带 1–3 个空格(合法的 CommonMark 缩进)时 line.from 落在
+ * 节点外,只会解析到 Document —— 空段落找相邻块会误以为那一侧没有块,裁切与
+ * 配对间距都丢掉,敲进第一个字后后面的内容整片往上跳。
+ */
+function topBlockAt(tree: Tree, doc: Text, pos: number): SyntaxNode | null {
+  const line = doc.lineAt(Math.min(Math.max(pos, 0), doc.length))
+  const offset = line.text.search(/\S/)
+  const probe = offset >= 0 ? line.from + offset : line.from
+  let node: SyntaxNode | null = tree.resolveInner(probe, 1)
+  while (node && node.parent && node.parent.name !== 'Document') node = node.parent
+  return node && node.parent?.name === 'Document' ? node : null
+}
+
 /** 刚敲出来、还没回车补全的 `$$` / `\[`:不能算「在公式里」 */
 function isPendingMathBlock(state: EditorState, node: SyntaxNode): boolean {
   const pending = getPendingFence(state)
@@ -154,19 +171,6 @@ function addSymbolAutospace(
       to: pos + 1,
       value: symbolGapDeco(leftSym ? 'cm-md-symbol-gap-right' : 'cm-md-symbol-gap-left')
     })
-  }
-  /*
-   * 半角括号在 Ubuntu 这类字体里比汉字下沉一截(字形本身的设计):正文里
-   * 单独把它们抬 0.08em,视觉上和汉字居中。只影响绘制,不改源码,也不参与
-   * 行高 / 光标位置的计算。代码块 / 公式 / 表格里的括号不动。
-   */
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!
-    if (ch !== '(' && ch !== ')') continue
-    const pos = from + i
-    if (inConflict(pos, pos + 1)) continue
-    if (inNoAutospaceContext(state, pos)) continue
-    ctx.decos.push({ from: pos, to: pos + 1, value: symbolGapDeco('cm-md-paren-align') })
   }
 }
 
@@ -1701,15 +1705,12 @@ export class WysiwygPlugin {
         decorated: new Set(),
         blockAt: pos => {
           const safe = Math.min(Math.max(pos, 0), tree.length)
-          let node = tree.resolveInner(safe, 1)
-          while (node.parent && node.parent.name !== 'Document') node = node.parent
-          return node.parent ? node.name : null
+          return topBlockAt(tree, state.doc, safe)?.name ?? null
         },
         blockKindAt: pos => {
           const safe = Math.min(Math.max(pos, 0), tree.length)
-          let node = tree.resolveInner(safe, 1)
-          while (node.parent && node.parent.name !== 'Document') node = node.parent
-          return node.parent ? blockKindOf(ctx, node) : null
+          const node = topBlockAt(tree, state.doc, safe)
+          return node ? blockKindOf(ctx, node) : null
         },
         /*
          * 全文统一编号:按文档文本顺序算出每块公式的起始编号。只有真的渲染到
@@ -1735,10 +1736,8 @@ export class WysiwygPlugin {
        */
       const trimForEmpty = (line: Line): string => {
         const pairedBlockAt = (pos: number): boolean => {
-          let node: SyntaxNode | null = tree.resolveInner(pos, 1)
-          while (node && node.parent && node.parent.name !== 'Document') node = node.parent
-          if (!node || node.parent?.name !== 'Document') return false
-          return blockKindOf(ctx, node) !== null
+          const node = topBlockAt(tree, state.doc, pos)
+          return !!node && blockKindOf(ctx, node) !== null
         }
         let above = line.number - 1
         while (above >= 1 && !/\S/.test(state.doc.line(above).text)) above -= 1
@@ -1819,9 +1818,8 @@ export class WysiwygPlugin {
           continue
         }
         if (n < 1) continue
-        let node: SyntaxNode | null = tree.resolveInner(state.doc.line(n).from, 1)
-        while (node && node.parent && node.parent.name !== 'Document') node = node.parent
-        if (!node || node.parent?.name !== 'Document') continue
+        const node = topBlockAt(tree, state.doc, state.doc.line(n).from)
+        if (!node) continue
         const kind = blockKindOf(ctx, node)
         if (!kind) continue
         decos.push({

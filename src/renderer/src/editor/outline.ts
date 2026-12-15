@@ -64,6 +64,8 @@ export function extractOutline(state: EditorState): OutlineItem[] {
          */
         const line = state.doc.lineAt(node.from)
         if (/^ {0,3}#{1,6}$/.test(line.text.slice(node.from - line.from))) return
+        // 顶层标题前带空格(如 ` ## 标题`)编辑区按正文显示,大纲也不列
+        if (node.node.parent?.name === 'Document' && node.from > line.from) return
         level = Number(node.name.slice(-1))
       } else if (node.name === 'SetextHeading1') {
         level = 1
