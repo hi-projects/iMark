@@ -15,6 +15,7 @@ import {
   captureActiveTab,
   clearTabs,
   closeTabNow,
+  flushSessionSnapshot,
   markTabSaved,
   persistSession,
   replaceTabDocument,
@@ -156,11 +157,12 @@ export async function openFileViaDialog(): Promise<void> {
  *   激活最后打开的那个(未命名页本身没有路径,内容恢复不了);
  * - 一个可恢复的文件都没有 → 回到空状态;
  * - 连 lastFile 都读不出来(被删了)→ 全部不开,并清掉记忆;
- * - 其余打开的标签读不出来的逐个跳过,不因一个坏文件拖垮整个会话。
+ * - 其余打开的标签读不出来的逐个跳过,不因一个坏文件拖垮整个会话;
+ * - 每个文件上次关闭时的选区与滚动位置(docPositions)一并恢复。
  */
 export async function restoreSession(
   vaultPath: string,
-  settings: Pick<Settings, 'lastFile' | 'openFiles'>
+  settings: Pick<Settings, 'lastFile' | 'openFiles' | 'docPositions'>
 ): Promise<void> {
   let lastFile = settings.lastFile
   const remembered = settings.openFiles.filter(p => isInside(vaultPath, p))
@@ -211,7 +213,13 @@ export async function restoreSession(
       }
       if (!read) continue
       addTab(
-        { filePath: path, fileName: basename(path), content: read.content, eol: read.eol },
+        {
+          filePath: path,
+          fileName: basename(path),
+          content: read.content,
+          eol: read.eol,
+          position: settings.docPositions?.[path] ?? null
+        },
         { activate: false, index: appStore.tabs.length, persist: false }
       )
     }
@@ -354,7 +362,10 @@ export async function saveAllFileTabsSilently(): Promise<void> {
 
 /** 关闭窗口前由主进程触发的保存流程,完成后必须通知主进程 */
 export async function saveBeforeClose(): Promise<void> {
-  // 仓库选择界面下没有编辑器实例、或一个标签都没开,无需保存,直接放行关闭
+  // 先把当前视图里的选区与滚动位置收进标签,再等位置快照落盘:
+  // 干净窗口关闭时主进程也会走这条路径,下次启动才能回到关闭前的位置。
+  captureActiveTab()
+  await flushSessionSnapshot()
   if (!editorHolder.view || appStore.tabs.length === 0) {
     api.notifySaveDone(true)
     return

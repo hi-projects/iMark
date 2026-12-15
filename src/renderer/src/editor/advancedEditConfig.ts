@@ -20,7 +20,7 @@ export interface FenceToolsConfig {
   completion: boolean
   /** 语言候选（已去空白、去重，保留配置顺序） */
   languages: string[]
-  /** ```mermaid 回车后自动注入 init 行 */
+  /** ```mermaid 回车后自动注入 frontmatter 配置块 */
   mermaidInit: boolean
   /** 注入的 fontSize（px） */
   mermaidFontSize: number

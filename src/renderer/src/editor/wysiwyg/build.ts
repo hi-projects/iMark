@@ -1113,6 +1113,17 @@ export class WysiwygPlugin {
   }
 
   update(update: ViewUpdate): void {
+    /*
+     * 空段落还原记录跟着**所有**文档变更平移,包括输入法组合期间。
+     *
+     * 组合中的变更走下面 remap 的早退分支,不会进入后面的正常重建流程;
+     * 若只在正常路径里映射,组合上屏插进来的字会让光标后面的空段落位置留在
+     * 旧偏移,compositionend 后重建时 pos 对不上行首,后面的空行整片变回
+     * 零高结构空行 —— 表现就是打字时空行凭空消失。
+     */
+    if (update.docChanged && this.persistedEmpty !== null) {
+      this.persistedEmpty = this.persistedEmpty.map(pos => update.changes.mapPos(pos, -1))
+    }
     // IME 组合期间不重建装饰(重建会打断中文输入),但必须把已有装饰按本次变更平移:
     // CM6 在组合中就会把上屏文字作为变更派发(userEvent input.type.compose),
     // 装饰原地不动就会与文档错位——表现为标记/widget 乱串、内容出现在错误位置,
@@ -1158,10 +1169,6 @@ export class WysiwygPlugin {
     }
     if (update.docChanged || update.viewportChanged || update.selectionSet || this.pendingRetry) {
       this.pendingRetry = false
-      if (update.docChanged && this.persistedEmpty !== null) {
-        // 跟着改动平移;位置是否仍是空行行首在 rebuild 里校验
-        this.persistedEmpty = this.persistedEmpty.map(pos => update.changes.mapPos(pos, -1))
-      }
       // 把"移动之前"的光标位置交给护栏:从表格上面往下走、从下面往上走
       // 都会落在隐藏源码/结构空行的边界上,护栏得知道该把光标送到表格的哪一侧。
       // 块间距空行只对**键盘方向键**做跨越;回车/输入产生的空白行要留给用户继续输入。

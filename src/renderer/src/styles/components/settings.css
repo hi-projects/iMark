@@ -1042,7 +1042,8 @@
      也走同一条路径 —— 预览和渲染的字形宽度 / 高度才对得上 */
   font-family: var(--font-text);
   font-size: var(--editor-body-size, 16px);
-  line-height: calc(1 + var(--editor-line-space, 1));
+  /* 与编辑器正文同一套下限:0 档时行盒不低于 1.25em,字形完整不重叠 */
+  line-height: max(1.25, calc(1 + var(--editor-line-space, 1)));
   overflow: hidden;
 }
 
@@ -1087,7 +1088,7 @@
   color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: 0.92em;
-  line-height: calc(1em + var(--editor-body-size) * var(--editor-code-line-space, 1));
+  line-height: max(1.25em, calc(1em + var(--editor-body-size) * var(--editor-code-line-space, 1)));
 }
 
 .spacing-doc-list {

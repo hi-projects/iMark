@@ -21,7 +21,12 @@
  */
 import { ChangeSet, type EditorState, type TransactionSpec } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
-import { applyWrapping, buildDocumentState } from '../editor/setup'
+import type { DocumentPosition } from '@shared/types'
+import {
+  applyWrapping,
+  buildDocumentState,
+  setEditorViewActivityObserver
+} from '../editor/setup'
 import { clearOutlinePin, extractOutline, updateActiveOutline } from '../editor/outline'
 import { flushTableEdits } from '../editor/wysiwyg/widgets'
 import { activeTab, appStore, editorHolder, type OutlineItem } from '../stores/app'
@@ -59,6 +64,12 @@ export interface DocTab {
   outline: OutlineItem[]
 }
 
+interface SavedScroll {
+  anchor: number
+  yMargin: number
+  xMargin: number
+}
+
 interface TabRuntime {
   state: EditorState
   /**
@@ -66,6 +77,11 @@ interface TabRuntime {
    * 而这个 effect 与 state 是同一次捕获的,正好成对。
    */
   scrollEffect: ReturnType<EditorView['scrollSnapshot']> | null
+  /**
+   * 从上次启动的会话里恢复出来、还没装进视图的滚动位置。
+   * 标签第一次被激活时由 mountTabState 应用,随后清掉。
+   */
+  savedScroll: SavedScroll | null
 }
 
 const runtime = new Map<string, TabRuntime>()
@@ -157,6 +173,8 @@ export interface NewTabInput {
   eol: 'LF' | 'CRLF'
   /** 不传时按 content 算(打开/恢复的文件是干净的) */
   savedContent?: string
+  /** 恢复上次会话时的阅读位置(选区 + 滚动);不传用初始位置 */
+  position?: DocumentPosition | null
 }
 
 export interface AddTabOptions {
@@ -182,11 +200,29 @@ export function addTab(input: NewTabInput, opts?: AddTabOptions): DocTab {
     ...computeStats(input.content),
     outline: []
   }
-  const state = buildDocumentState(input.content, v => editorHolder.onDocChange?.(v), {
+  let state = buildDocumentState(input.content, v => editorHolder.onDocChange?.(v), {
     editable: true
   })
+  const savedPosition = input.position ?? null
+  if (savedPosition) {
+    const max = state.doc.length
+    const clamp = (n: number): number => Math.min(Math.max(0, Math.trunc(n)), max)
+    state = state.update({
+      selection: { anchor: clamp(savedPosition.anchor), head: clamp(savedPosition.head) }
+    }).state
+  }
   tab.outline = extractOutline(state)
-  runtime.set(tab.id, { state, scrollEffect: null })
+  runtime.set(tab.id, {
+    state,
+    scrollEffect: null,
+    savedScroll: savedPosition
+      ? {
+          anchor: Math.min(Math.max(0, Math.trunc(savedPosition.scrollAnchor)), state.doc.length),
+          yMargin: savedPosition.scrollYMargin,
+          xMargin: savedPosition.scrollLeft
+        }
+      : null
+  })
 
   const current = activeTab()
   const at =
@@ -300,6 +336,66 @@ export function removeWebviewTab(panelId: string): void {
   if (tab) closeTabNow(tab.id, { disposePanel: false })
 }
 
+function scrollFromEffect(
+  effect: ReturnType<EditorView['scrollSnapshot']> | null
+): SavedScroll | null {
+  if (!effect) return null
+  const target = (
+    effect as unknown as {
+      value?: { range?: { head?: number }; yMargin?: number; xMargin?: number }
+    }
+  ).value
+  if (
+    !target ||
+    !target.range ||
+    typeof target.range.head !== 'number' ||
+    typeof target.yMargin !== 'number' ||
+    typeof target.xMargin !== 'number' ||
+    !Number.isFinite(target.yMargin) ||
+    !Number.isFinite(target.xMargin)
+  ) {
+    return null
+  }
+  return { anchor: target.range.head, yMargin: target.yMargin, xMargin: target.xMargin }
+}
+
+function captureScroll(view: EditorView): SavedScroll | null {
+  try {
+    return scrollFromEffect(view.scrollSnapshot())
+  } catch {
+    return null
+  }
+}
+
+/** 把上次启动保存的滚动快照应用到刚装好的视图 */
+function applySavedScroll(view: EditorView, scroll: SavedScroll): void {
+  const apply = (): void => {
+    if (!view.dom.isConnected) return
+    const pos = Math.min(Math.max(0, Math.trunc(scroll.anchor)), view.state.doc.length)
+    const top = view.lineBlockAt(pos).top - scroll.yMargin
+    view.scrollDOM.scrollTop = Math.max(0, top)
+    view.scrollDOM.scrollLeft = Math.max(0, scroll.xMargin)
+  }
+  /*
+   * setState 后第一次测量 / 聚焦时会更新选区 DOM,浏览器可能顺势把滚动抢到
+   * 选区附近(恢复的选区不一定在保存的视口里)。先立即落一次避免闪到顶,
+   * 等 CodeMirror 量完行高再校准,再在随后两帧各兜一次,确保最终停下的是
+   * 上次保存的视口而不是选区。
+   */
+  apply()
+  view.requestMeasure({
+    read: () => 0,
+    write: () => apply()
+  })
+  let tries = 0
+  const settle = (): void => {
+    if (!view.dom.isConnected) return
+    apply()
+    if (++tries < 3) requestAnimationFrame(settle)
+  }
+  requestAnimationFrame(settle)
+}
+
 /** 离开当前标签前,把视图里的一切(未提交的表格输入、滚动位置)收进它的 runtime */
 export function captureActiveTab(): void {
   const tab = activeTab()
@@ -316,6 +412,7 @@ export function captureActiveTab(): void {
   if (rt) {
     rt.state = view.state
     rt.scrollEffect = view.scrollSnapshot()
+    rt.savedScroll = null
   }
   clearTimers()
 }
@@ -328,7 +425,13 @@ function mountTabState(id: string, view: EditorView): void {
   clearOutlinePin()
   view.setState(rt.state)
   applyWrapping(view, appStore.lineWrapping)
-  if (rt.scrollEffect) view.dispatch({ effects: rt.scrollEffect })
+  if (rt.scrollEffect) {
+    view.dispatch({ effects: rt.scrollEffect })
+  } else if (rt.savedScroll) {
+    const scroll = rt.savedScroll
+    rt.savedScroll = null
+    applySavedScroll(view, scroll)
+  }
 }
 
 /** 激活一个标签;不存在的 id 静默忽略 */
@@ -618,7 +721,7 @@ export function replaceTabDocument(id: string, content: string, eol: 'LF' | 'CRL
   tab.dirty = false
   Object.assign(tab, computeStats(content))
   tab.outline = extractOutline(state)
-  runtime.set(id, { state, scrollEffect: null })
+  runtime.set(id, { state, scrollEffect: null, savedScroll: null })
 
   const view = editorHolder.view
   if (id === appStore.activeTabId && view) {
@@ -665,14 +768,46 @@ export function closeDeletedPath(path: string, isDir: boolean): void {
 
 // ---------- 会话持久化 ----------
 
-export function sessionSnapshot(): { openFiles: string[]; lastFile: string | null } {
+/** 某个标签当前的选区 + 滚动快照(跨启动恢复用) */
+function positionOfTab(id: string): DocumentPosition | null {
+  const tab = tabById(id)
+  if (!tab || tab.kind !== 'markdown' || !tab.filePath) return null
+  const activeView = id === appStore.activeTabId ? editorHolder.view : null
+  const state = activeView ? activeView.state : tabState(id)
+  if (!state) return null
+  const sel = state.selection.main
+  const rt = runtime.get(id)
+  let scroll: SavedScroll | null = null
+  if (activeView) scroll = captureScroll(activeView)
+  else if (rt?.scrollEffect) scroll = scrollFromEffect(rt.scrollEffect)
+  else scroll = rt?.savedScroll ?? null
+  return {
+    anchor: sel.anchor,
+    head: sel.head,
+    scrollAnchor: scroll ? scroll.anchor : sel.head,
+    scrollYMargin: scroll ? scroll.yMargin : 0,
+    scrollLeft: scroll ? scroll.xMargin : 0
+  }
+}
+
+export function sessionSnapshot(): {
+  openFiles: string[]
+  lastFile: string | null
+  docPositions: Record<string, DocumentPosition>
+} {
   const openFiles = appStore.tabs
     .map(t => t.filePath)
     .filter((p): p is string => typeof p === 'string' && p.length > 0)
-  return { openFiles, lastFile: activeTab()?.filePath ?? null }
+  const docPositions: Record<string, DocumentPosition> = {}
+  for (const tab of appStore.tabs) {
+    if (tab.kind !== 'markdown' || !tab.filePath) continue
+    const position = positionOfTab(tab.id)
+    if (position) docPositions[tab.filePath] = position
+  }
+  return { openFiles, lastFile: activeTab()?.filePath ?? null, docPositions }
 }
 
-/** 把当前标签会话写进 settings(openFiles + 当前页 lastFile),同一任务内只写一次 */
+/** 把当前标签会话写进 settings(openFiles + 当前页 lastFile + 各文件阅读位置),同一任务内只写一次 */
 export function persistSession(): void {
   if (suspendingPersist || persistPending) return
   persistPending = true
@@ -681,6 +816,42 @@ export function persistSession(): void {
     if (suspendingPersist) return
     void api.saveSettings(sessionSnapshot())
   })
+}
+
+/**
+ * 选区 / 滚动变化后的延迟写盘。
+ *
+ * 光标移动、滚轮滚动都极其频繁,不能每次都走 persistSession;防抖到停手后再写真。
+ * 窗口关闭时 `flushSessionSnapshot` 会同步等这最后一笔写完。
+ */
+const POSITION_PERSIST_DELAY = 250
+let positionPersistTimer: ReturnType<typeof setTimeout> | undefined
+
+function noteEditorViewActivity(): void {
+  if (suspendingPersist) return
+  const tab = activeTab()
+  if (!tab || tab.kind !== 'markdown' || !tab.filePath) return
+  if (positionPersistTimer) clearTimeout(positionPersistTimer)
+  positionPersistTimer = setTimeout(() => {
+    positionPersistTimer = undefined
+    persistSession()
+  }, POSITION_PERSIST_DELAY)
+}
+
+setEditorViewActivityObserver(() => noteEditorViewActivity())
+
+/** 关闭窗口前把最后的位置立即写盘(返回的 Promise 完成后再通知主进程放行关闭) */
+export async function flushSessionSnapshot(): Promise<void> {
+  if (positionPersistTimer) {
+    clearTimeout(positionPersistTimer)
+    positionPersistTimer = undefined
+  }
+  if (suspendingPersist) return
+  try {
+    await api.saveSettings(sessionSnapshot())
+  } catch (err) {
+    console.error('[iMark] 保存会话阅读位置失败', err)
+  }
 }
 
 /** 恢复会话期间挂起逐次写盘,由调用方在结束时统一持久化一次 */

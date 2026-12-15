@@ -40,6 +40,7 @@ const DEFAULTS: Settings = {
   vaultPath: null,
   lastFile: null,
   openFiles: [],
+  docPositions: {},
   ...EDITOR_DEFAULTS,
   vaults: [],
   vaultExpandedDirs: {},
@@ -146,6 +147,39 @@ function normalize(raw: Partial<Settings>): Settings {
     merged.openFiles = merged.openFiles.filter(
       (p): p is string => typeof p === 'string' && p.length > 0
     )
+  }
+  // 文档阅读位置:路径 → 选区 + 滚动快照。手改成非对象 / 缺字段的项直接丢弃,
+  // 让恢复流程退回默认的初始位置,而不是拿 NaN 去建选区。
+  const rawPositions = merged.docPositions as unknown
+  if (!rawPositions || typeof rawPositions !== 'object' || Array.isArray(rawPositions)) {
+    merged.docPositions = {}
+  } else {
+    const clean: Settings['docPositions'] = {}
+    for (const [path, value] of Object.entries(rawPositions as Record<string, unknown>)) {
+      if (!path || !value || typeof value !== 'object' || Array.isArray(value)) continue
+      const p = value as Record<string, unknown>
+      const nums = [
+        p.anchor,
+        p.head,
+        p.scrollAnchor,
+        p.scrollYMargin,
+        p.scrollLeft
+      ] as unknown[]
+      if (!nums.every(n => typeof n === 'number' && Number.isFinite(n))) continue
+      const anchor = nums[0] as number
+      const head = nums[1] as number
+      const scrollAnchor = nums[2] as number
+      const scrollYMargin = nums[3] as number
+      const scrollLeft = nums[4] as number
+      clean[path] = {
+        anchor: Math.max(0, Math.trunc(anchor)),
+        head: Math.max(0, Math.trunc(head)),
+        scrollAnchor: Math.max(0, Math.trunc(scrollAnchor)),
+        scrollYMargin,
+        scrollLeft: Math.max(0, scrollLeft)
+      }
+    }
+    merged.docPositions = clean
   }
   // 数值型的编辑器偏好逐个夹回区间:settings.json 是纯文本,手改成 0 秒会让渲染层的
   // 定时器变成疯狂写盘,改成字符串则会让它一直空转。放在这里比在各处读时判要可靠

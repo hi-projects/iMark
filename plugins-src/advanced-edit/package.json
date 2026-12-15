@@ -3,7 +3,7 @@
   "publisher": "imark",
   "version": "1.0.0",
   "displayName": "Advanced Edit",
-  "description": "行首表格插入、代码围栏语言补全与 Mermaid init 自动注入",
+  "description": "行首表格插入、代码围栏语言补全与 Mermaid frontmatter 自动注入",
   "author": "iMark",
   "engines": { "imark": "^1.0.0" },
   "main": "./main.js",
@@ -130,8 +130,8 @@
         "imark.advanced-edit.mermaidInit": {
           "type": "boolean",
           "default": true,
-          "title": "Mermaid 自动注入 init",
-          "description": "在 ```mermaid 行尾回车时，自动插入一行 %%{init: ...}%%，并让光标落到下一行。",
+          "title": "Mermaid 自动注入 frontmatter",
+          "description": "在 ```mermaid 行尾回车时，自动插入 frontmatter 配置块（字号与英文不换行），并让光标落到下一行。",
           "imark": {
             "kind": "boolean",
             "section": "Mermaid"
@@ -143,7 +143,7 @@
           "minimum": 6,
           "maximum": 48,
           "title": "Mermaid 字号（px）",
-          "description": "自动注入的 init 行使用的字号；只影响这一段图表。",
+          "description": "自动注入的 frontmatter 配置使用的字号；只影响这一段图表。",
           "imark": {
             "kind": "number",
             "section": "Mermaid",

@@ -10,7 +10,8 @@
  *   - 新建未命名文档 → lastFile 清空(未命名没法跨启动恢复),
  *     但同一会话里还开着的文件标签仍会恢复(多标签页后它们没有被关掉);
  *   - 回到仓库选择界面 → lastFile 清空(眼前没有页面了);
- *   - 上次的文件已被删除 → 不打开任何东西,并清掉那条记忆。
+ *   - 上次的文件已被删除 → 不打开任何东西,并清掉那条记忆;
+ *   - 关闭前每个打开文档的选区与滚动位置存进 docPositions,重启后恢复。
  *
  * 窗口全程隐藏:验收在后台跑,不能弹出窗口打扰正在用电脑的人。
  * 另外用 `xvfb-run` 跑一次更稳妥(见文件末尾的跑法)。
@@ -208,6 +209,15 @@ async function main(): Promise<void> {
     // destroy 不走 close 事件(不会触发未保存确认),closed 里主进程会把引用清掉
     win.destroy()
     await sleep(250)
+  }
+
+  /** 走真实窗口关闭路径(触发 close → SaveBeforeClose → 位置落盘 → 放行关闭) */
+  async function closeWindowGracefully(win: Win): Promise<void> {
+    const closed = new Promise<void>(resolve => win.once('closed', () => resolve()))
+    win.close()
+    await Promise.race([closed, sleep(4000)])
+    if (!win.isDestroyed()) win.destroy()
+    await sleep(200)
   }
 
   /** 「没有打开页面」的界面事实 */
@@ -451,6 +461,90 @@ async function main(): Promise<void> {
     check('选择仓库后恢复了上次的页面', clicked && (await contentHas(win, '关闭前打开的那一页')))
     check('恢复时没有把 lastFile 弄丢', await waitSettings(s => s.lastFile === note))
     await closeWindow(win)
+  }
+
+  // ------------------------------------------------------------------
+  console.log('\n【I】关闭时保存文档内选区与滚动位置,重启后恢复')
+  {
+    const longNote = join(vault, '长文档.md')
+    const longText = Array.from(
+      { length: 220 },
+      (_, i) => `第 ${i + 1} 行：用于测试滚动位置与光标位置恢复的正文内容。`
+    ).join('\n')
+    await writeFile(longNote, longText, 'utf8')
+    await saveSettings({
+      skipVaultPicker: true,
+      lastFile: null,
+      openFiles: [],
+      docPositions: {},
+      vaults: [vault],
+      vaultPath: vault
+    })
+
+    const win = await openWindow()
+    check('文件树里能点到长文档', await clickFile(win, longNote))
+    check('长文档已装载', await waitFor(win, `document.querySelector('.cm-content').cmTile.root.view.state.doc.toString().includes('第 220 行')`))
+    const placed = await evalJs<{ anchor: number; head: number; scrollTop: number }>(
+      win,
+      `(() => {
+        const v = document.querySelector('.cm-content').cmTile.root.view
+        const doc = v.state.doc
+        const anchor = doc.line(140).from + 4
+        const head = doc.line(143).from + 3
+        v.dispatch({ selection: { anchor, head }, userEvent: 'select' })
+        v.scrollDOM.scrollTop = 1200
+        return { anchor, head, scrollTop: v.scrollDOM.scrollTop }
+      })()`
+    )
+    await sleep(700)
+    const saved = (await readSettings()).docPositions as Record<
+      string,
+      { anchor: number; head: number; scrollAnchor: number; scrollYMargin: number }
+    >
+    check(
+      '关闭前已把文档位置写进 settings',
+      !!saved?.[longNote] &&
+        saved[longNote].anchor === placed.anchor &&
+        saved[longNote].head === placed.head,
+      JSON.stringify({ placed, saved: saved?.[longNote] })
+    )
+    await closeWindowGracefully(win)
+  }
+  {
+    const win = await openWindow()
+    check('重启后恢复了长文档', await waitFor(win, `document.querySelector('.cm-content').cmTile.root.view.state.doc.toString().includes('第 220 行')`))
+    await sleep(500)
+    const restored = await evalJs<{
+      anchor: number
+      head: number
+      scrollTop: number
+      anchorLine: number
+      headLine: number
+    }>(
+      win,
+      `(() => {
+        const v = document.querySelector('.cm-content').cmTile.root.view
+        const sel = v.state.selection.main
+        return {
+          anchor: sel.anchor,
+          head: sel.head,
+          scrollTop: v.scrollDOM.scrollTop,
+          anchorLine: v.state.doc.lineAt(sel.anchor).number,
+          headLine: v.state.doc.lineAt(sel.head).number
+        }
+      })()`
+    )
+    check(
+      '重启后选区恢复到关闭前的位置',
+      restored.anchorLine === 140 && restored.headLine === 143 && restored.anchor < restored.head,
+      JSON.stringify(restored)
+    )
+    check(
+      '重启后滚动位置恢复到关闭前附近',
+      Math.abs(restored.scrollTop - 1200) <= 40,
+      JSON.stringify(restored)
+    )
+    await closeWindowGracefully(win)
   }
 
   console.log(`\n结果:${pass} 通过,${fail} 失败`)

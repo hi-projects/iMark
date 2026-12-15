@@ -127,7 +127,7 @@ async function main(): Promise<void> {
   )
 
   console.log('docText', JSON.stringify(text))
-  check('关闭开关后不注入 init', !text.includes('%%{init'), JSON.stringify(text))
+  check('关闭开关后不注入 frontmatter', !text.includes('---'), JSON.stringify(text))
   check('仍按普通空块补全', text === '```mermaid\n\n```', JSON.stringify(text))
 
   console.log(`\n${fail === 0 ? '全部通过' : '有失败项'}:${pass} 通过,${fail} 失败`)
