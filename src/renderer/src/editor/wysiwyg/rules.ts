@@ -942,29 +942,34 @@ function addCodeCopy(ctx: RuleContext, code: SyntaxNode, at?: number): void {
 }
 
 /**
- * 选区是不是从代码块**上方**起(全篇全选、从段落一路拖进来)。
+ * 选区是不是**跨出了**代码块 / 公式块(起点在块之前,或终点在块之后)。
  *
  * 见 editor.css 的 .cm-md-code::before:那块盖在选区图层之上的实色底,本来
- * 是为了把「起点在块内时,除首行外每行多染出来的那截左侧留白」盖回去。
- * 但选区起点在块之前时,drawSelection 对**所有**代码行都按整行画,留白再盖
- * 回去就成了代码块左边被挖掉一条 —— 全篇全选时最显眼。
+ * 是为了把「选区只在块内时,除首行外每行多染出来的那截左侧留白」盖回去。
+ * 但选区跨出块时(全篇全选、从块内一路选到外面),drawSelection 会把块内的
+ * 整行选区画到左侧留白上;留白再盖回去,代码块的选区就比外面少一条,
+ * 看起来没有对齐。
  *
- * 空选区不算:光标恰好停在块上方时没有染色,不需要放开。
+ * 空选区不算:光标停在块内/块旁时没有染色,不需要放开。
  */
-function selectionStartsBefore(ctx: RuleContext, blockStart: number): boolean {
-  return ctx.sel.ranges.some(r => !r.empty && r.from < blockStart)
+function selectionLeavesBlock(ctx: RuleContext, blockFrom: number, blockTo: number): boolean {
+  // 只有与块有交集、且包含了块外内容的选区才走全文选区样式;
+  // 与块无关的选区不要给块挂这个类。
+  return ctx.sel.ranges.some(
+    r => !r.empty && r.from < blockTo && r.to > blockFrom && (r.from < blockFrom || r.to > blockTo)
+  )
 }
 
-/** 代码行要挂的类:起点在块之前时多挂一个「留白跟着染色」的类 */
-function codeLineClass(ctx: RuleContext, blockStart: number): string {
-  return selectionStartsBefore(ctx, blockStart)
+/** 代码行要挂的类:选区跨出块时多挂一个「留白跟着染色」的类 */
+function codeLineClass(ctx: RuleContext, blockFrom: number, blockTo: number): string {
+  return selectionLeavesBlock(ctx, blockFrom, blockTo)
     ? 'cm-md-code cm-md-code-sel-bleed'
     : 'cm-md-code'
 }
 
 /** 源码态:整块等宽 + 隐藏围栏标记(渲染态与源码态共用同一套外观) */
 function styleFencedCode(ctx: RuleContext, code: SyntaxNode): void {
-  addLineRange(ctx, code.from, code.to, codeLineClass(ctx, code.from))
+  addLineRange(ctx, code.from, code.to, codeLineClass(ctx, code.from, code.to))
   addCodeCopy(ctx, code)
   const first = code.firstChild
   const last = code.lastChild
@@ -1003,13 +1008,13 @@ function styleGroupMember(ctx: RuleContext, member: CodeMember): void {
 
   const open = doc.line(firstLine)
   if (lineInView(ctx, open)) {
-    addLine(ctx, open.from, codeLineClass(ctx, member.from) + ' cm-md-code-fence')
+    addLine(ctx, open.from, codeLineClass(ctx, member.from, member.to) + ' cm-md-code-fence')
   }
 
   for (let n = firstLine + 1; n <= lastLine; n++) {
     const line = doc.line(n)
     if (!lineInView(ctx, line)) continue
-    addLine(ctx, line.from, codeLineClass(ctx, member.from))
+    addLine(ctx, line.from, codeLineClass(ctx, member.from, member.to))
   }
 
   if (last?.name === 'CodeMark' && last.from !== first?.from && lineUntouched(ctx, last.from)) {
@@ -1292,13 +1297,13 @@ function styleInlineHtmlTag(tag: SyntaxNode, ctx: RuleContext): void {
  * 看起来是几块碎条,而不是一个源码块。
  *
  * 左侧留白与代码块同一套做法:1.25em 的透明 border-left(见 CSS)。
- * 选区从块上方起时挂上 bleed 类,让那块留白跟着选区染色,不在左边挖缺口。
+ * 选区跨出块时挂上 bleed 类,让那块留白跟着选区染色,不在左边挖缺口。
  */
 function styleMathSource(ctx: RuleContext, node: SyntaxNode): void {
   const content = mathContentRange(node)
   if (!content) return
   if (node.name === 'MathBlock') {
-    const cls = selectionStartsBefore(ctx, node.from)
+    const cls = selectionLeavesBlock(ctx, node.from, node.to)
       ? 'cm-md-math-src-line cm-md-math-src-bleed'
       : 'cm-md-math-src-line'
     addLineRange(ctx, node.from, node.to, cls)
@@ -1523,7 +1528,7 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
       return false
     }
     case 'CodeBlock': {
-      addLineRange(ctx, node.from, node.to, codeLineClass(ctx, node.from))
+      addLineRange(ctx, node.from, node.to, codeLineClass(ctx, node.from, node.to))
       addCodeCopy(ctx, node.node)
       return false
     }

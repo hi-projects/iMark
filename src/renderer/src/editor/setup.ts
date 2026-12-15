@@ -1,5 +1,6 @@
 import { Compartment, EditorState, type Extension } from '@codemirror/state'
-import { EditorView, drawSelection, keymap, type ViewUpdate } from '@codemirror/view'
+import { EditorView, keymap, type ViewUpdate } from '@codemirror/view'
+import { lineBoxSelection } from './lineBoxSelection'
 import { completionKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { syntaxHighlighting } from '@codemirror/language'
@@ -114,7 +115,7 @@ export function buildExtensions(
     EditorState.transactionFilter.of(tr => emptyFenceDeleteFilter(tr)),
     // 空公式块的 `$$` / `\[` 定界符删掉一个字符,整块一起删
     EditorState.transactionFilter.of(tr => emptyMathBlockDeleteFilter(tr)),
-    drawSelection(),
+    lineBoxSelection(),
     editorTheme,
     history(),
     // base 必须显式给 markdownLanguage:markdown() 默认 base 是 commonmarkLanguage,

@@ -79,6 +79,8 @@ if (!name) {
         'code-block',
         'code-tabs',
         'code-select-all',
+        'codeblock-selection',
+        'selection-lines',
         'code-sel-strip',
         'code-indent',
         'font-zoom',

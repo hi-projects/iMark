@@ -628,7 +628,12 @@ export class WysiwygPlugin {
       let end = pos
       while (start > 0 && text[start - 1] === '\n') start--
       while (end < text.length && text[end] === '\n') end++
-      if (end - start < 2 || pos <= start || pos >= end) return pos
+      /*
+       * 只吸恰好两条换行构成的分隔(\n\n)。更长的换行串里夹着空段落 /
+       * 多条空行:端点停在其中的某条空行上是用户的真实光标位置,吸到
+       * 整串边界会把选区扩到光标后面(选到下一段去)。
+       */
+      if (end - start !== 2 || pos <= start || pos >= end) return pos
       return side === 'to' ? end : start
     }
     const from = boundary(range.from, 'from')
@@ -730,6 +735,60 @@ export class WysiwygPlugin {
   }
 
   /**
+   * 去掉选区首尾属于结构空行 / 换行的空白,但保留内容行里真正选中的空格。
+   *
+   * 规则与 Obsidian 的原生选区一致:
+   *   - 选区以换行开头(起点在行尾/结构空行边界)时,连同下一行的缩进空白一起
+   *     裁掉,选区从第一个可见字符开始;
+   *   - 选区以空格开头(用户从行内/行尾空格里起手)时,这些空格是选中内容,
+   *     不能用空白裁剪把它们删掉;中间的换行由选区图层跳过、不画成色块;
+   *   - 结尾对称:尾部的空格保留(直到最后一个选中字符);尾部的换行(以及
+   *     换行后面的缩进)裁掉。
+   * 纯空白选区(只有空格 / 只有换行)仍由下面的逻辑处理。
+   */
+  private trimSelectionWhitespace(
+    range: { from: number; to: number; anchor: number; head: number }
+  ): { anchor: number; head: number } | null {
+    const doc = this.view.state.doc
+    const text = doc.sliceString(range.from, range.to)
+    let start = range.from
+    let end = range.to
+    if (!/\S/.test(text)) {
+      /*
+       * 纯空白选区(例如行尾的连续空格 / 缩进里的一段空格):不要整段裁掉,
+       * 否则松开鼠标时用户看到的选区就没了。只去掉首尾的换行符(段间换行与
+       * 被收紧的结构空行),内容行里的空格选区保留;只有换行、没有任何空格
+       * 的选区交给后面的相邻正文吸附。
+       */
+      if (!/[^\n]/.test(text)) return null
+      const isBreak = (pos: number): boolean => doc.sliceString(pos, pos + 1) === '\n'
+      while (start < end && isBreak(start)) start++
+      while (end > start && isBreak(end - 1)) end--
+      if (start >= end) return null
+      if (start === range.from && end === range.to) return null
+    } else {
+      const isSpace = (pos: number): boolean => /\s/.test(doc.sliceString(pos, pos + 1))
+      // 开头:只有以换行起手才裁掉换行 + 后续缩进;行内的空格保留
+      let leadEnd = start
+      while (leadEnd < end && isSpace(leadEnd)) leadEnd++
+      if (leadEnd > start && doc.sliceString(start, start + 1) === '\n') start = leadEnd
+      // 结尾:找到尾部空白段;其中有换行时裁掉从第一个换行开始的部分,
+      // 保留换行前面已经选中的行尾空格
+      let trailStart = end
+      while (trailStart > start && isSpace(trailStart - 1)) trailStart--
+      if (trailStart < end) {
+        const trail = doc.sliceString(trailStart, end)
+        const nl = trail.indexOf('\n')
+        if (nl >= 0) end = trailStart + nl
+      }
+      if (start === range.from && end === range.to) return null
+    }
+    return range.head >= range.anchor
+      ? { anchor: start, head: end }
+      : { anchor: end, head: start }
+  }
+
+  /**
    * 指针选区不要把「只有结构空行」当成可见选区。
    *
    * 从下一段行首往上拖时,端点会先落进两段之间的空行;那段在源码里只是一条
@@ -780,6 +839,19 @@ export class WysiwygPlugin {
       return { anchor: breakFix.from, head: breakFix.to }
     }
 
+    /*
+     * 选区首尾的空白(换行、缩进、行尾空格)不算内容:选区只包住第一个到
+     * 最后一个非空白字符,选中的蓝框才会紧贴内容行。否则从上一行行尾拖到
+     * 下一行行尾时,开头的换行 + 缩进、结尾的空白都会被当成选区,看起来像
+     * 选中了结构空行,选区框也会落到行间的空白上。
+     */
+    if (this.pointerSelection) {
+      const trimmed = this.trimSelectionWhitespace(range)
+      if (trimmed) {
+        dbg.result = 'trim-whitespace'
+        return finish(trimmed)
+      }
+    }
     if (this.selectionInsideBlock(state, range)) {
       dbg.result = 'inside-block'
       return null
@@ -809,8 +881,9 @@ export class WysiwygPlugin {
      * 选区里一个可见字符都没有(只框住了换行/空行)时,把光标头沿拖动方向
      * 扩到最近的非空白字符。否则屏幕上就是「只选中了空白」,还会把空行撑开。
      */
-    if (!/\S/.test(doc.sliceString(range.from, range.to))) {
-      // 从起点那一侧补文字:向上拖就补下面的行,向下拖就补上面的行
+    const restText = doc.sliceString(range.from, range.to)
+    if (!/\S/.test(restText) && /^\n*$/.test(restText)) {
+      // 选区里只有换行 / 结构空行:从起点那一侧补文字,避免选区只框住看不见的空行
       if (range.head >= range.anchor) {
         let i = range.from
         while (i > 0 && /\s/.test(doc.sliceString(i - 1, i))) i--
@@ -923,11 +996,14 @@ export class WysiwygPlugin {
   }
 
   /**
-   * 拖选途中只做「公式块原子化」这一件事。
+   * 拖选途中的实时修正:
+   *   1. 落在渲染态公式块内部的端点扩到整块边界,避免「选中一半」的中间态;
+   *   2. 裁掉选区首尾的空白(换行 / 行尾空格 / 缩进),拖选途中就只高亮有内容
+   *      的部分,和松开鼠标后的最终选区一致 —— 否则从行首文字拖到下一行行首
+   *      时,行尾空白 / 换行会被画成一整条空色块。
    *
-   * 不能在拖动时做完整的空白/隐藏行吸附 —— 那会和鼠标方向打架;但如果完全
-   * 不管,公式块又会出现「选中一半」的中间态。这里只把落在渲染态公式块内部
-   * 的端点扩到整块边界,不碰其它端点。
+   * 仍不做「空行吸附」:拖动中端点落在结构空行上时保持随鼠标变化,松手后
+   * 再由 snapPointerSelection 收尾,避免拖动方向被反复拉回。
    */
   private scheduleBlockSnap(): void {
     queueMicrotask(() => {
@@ -939,11 +1015,17 @@ export class WysiwygPlugin {
       const expanded = this.expandRenderedMath(state, base)
       const from = expanded ? Math.min(expanded.anchor, expanded.head) : base.from
       const to = expanded ? Math.max(expanded.anchor, expanded.head) : base.to
-      if (from === range.from && to === range.to) return
       const forward = range.head >= range.anchor
-      const selection = forward ? { anchor: from, head: to } : { anchor: to, head: from }
+      let anchor = forward ? from : to
+      let head = forward ? to : from
+      const trimmed = this.trimSelectionWhitespace({ from, to, anchor, head })
+      if (trimmed) {
+        anchor = trimmed.anchor
+        head = trimmed.head
+      }
+      if (anchor === range.anchor && head === range.head) return
       try {
-        this.view.dispatch({ selection, userEvent: 'select.pointer' })
+        this.view.dispatch({ selection: { anchor, head }, userEvent: 'select.pointer' })
       } catch {
         /* 视图已销毁 */
       }

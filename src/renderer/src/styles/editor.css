@@ -316,12 +316,12 @@
 }
 
 /*
- * 选区从代码块上方起(全篇全选、从段落拖进来)时,放开这截留白。
+ * 选区跨出代码块(全篇全选、从段落拖进来,或从块内一路选到块外)时,放开这截留白。
  *
- * 此时 drawSelection 对所有代码行都按整行画(起点不在块内,不存在"首行与
- * 其余行不齐"的问题),留白再盖回去就成了代码块左边缺一条高亮 —— 全篇全选
- * 时像被挖掉一块。只有起点落在块内(例如代码块里 Ctrl+A)才需要遮。
- * 类由 rules.ts 的 selectionStartsBefore 按选区动态挂上。
+ * 此时 drawSelection 会把整行选区画到左侧留白上;留白再盖回去,代码块的选区
+ * 就比块外少一条、左缘对不齐。只有选区完全落在代码块内部(例如代码块里
+ * Ctrl+A)才需要遮。
+ * 类由 rules.ts 的 selectionLeavesBlock 按选区动态挂上。
  */
 .cm-md-code.cm-md-code-sel-bleed::before {
   background: transparent;
