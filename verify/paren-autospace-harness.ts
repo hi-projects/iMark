@@ -117,14 +117,32 @@ async function main(): Promise<void> {
       let gapSlash = null
       let gapSlashWord = null
       const l10 = v.state.doc.line(11)
-      // 边界处量:左边取前一个字的右沿,右边取后一个字的左沿
-      const gapAt = pos => {
-        const a = v.coordsAtPos(pos, -1)
-        const b = v.coordsAtPos(pos, 1)
+      // 边界处量:左边取前一个字的右沿,右边取后一个字的左沿。
+      // 符号旁的零宽隔离 widget(SymbolGapStopWidget)会让 coordsAtPos 在边界上
+      // 返回 widget 本身的位置,这里直接按 DOM 字符的 Range 矩形量字形间距。
+      const rectAt = (lineEl, index) => {
+        const walker = document.createTreeWalker(lineEl, NodeFilter.SHOW_TEXT)
+        let offset = 0
+        let node
+        while ((node = walker.nextNode())) {
+          const len = node.textContent.length
+          if (index < offset + len) {
+            const range = document.createRange()
+            range.setStart(node, index - offset)
+            range.setEnd(node, index - offset + 1)
+            return range.getBoundingClientRect()
+          }
+          offset += len
+        }
+        return null
+      }
+      const gapAt = (lineEl, lineObj, pos) => {
+        const a = rectAt(lineEl, pos - lineObj.from - 1)
+        const b = rectAt(lineEl, pos - lineObj.from)
         return a && b ? b.left - a.right : null
       }
-      gapSlash = gapAt(l10.from + 2) // 阅|/
-      gapSlashWord = gapAt(l10.from + 3) // /|j
+      gapSlash = gapAt(line(10), l10, l10.from + 2) // 阅|/
+      gapSlashWord = gapAt(line(10), l10, l10.from + 3) // /|j
       // 英文 + 括号:两边都要有符号留白
       const englishGaps = [...line(8).querySelectorAll('.cm-md-symbol-gap-right,.cm-md-symbol-gap-left')]
         .map(e => e.textContent)

@@ -9,6 +9,7 @@ import { getPendingFence } from './pendingFence'
 import { getEmptyParagraphs, hardBreak, paragraphBreak, paragraphBreakAfter } from './emptyParagraph'
 import { isImeComposing } from './ime'
 import { fenceToolsConfig } from './advancedEditConfig'
+import { MERMAID_MIN_NODE_WIDTH } from '../services/mermaid'
 
 /**
  * 格式命令:工具栏 / 键位 / 原生菜单三端共用。
@@ -1285,7 +1286,9 @@ function fencePrefix(prefix: string): string {
  *
  * 只有 Advanced Edit 启用且打开「Mermaid 自动注入 frontmatter」时返回内容；字号
  * 也来自同一份设置。字号用 frontmatter 的 config.themeVariables 设置，
- * 同时关掉 markdown 自动换行并放宽流程图节点宽度，让英文标签保持在一行内。
+ * 同时关掉 markdown 自动换行并放宽流程图节点宽度，让英文标签保持在一行内；
+ * minNodeWidth 与应用全局默认一致（见 services/mermaid.ts），避免判断菱形被
+ * Mermaid 默认的 120px 最小标签宽度撑大。
  * 返回 null 时沿用原来的空块补全。
  */
 function mermaidFrontmatterLines(line: Line, opener: FenceOpener): string[] | null {
@@ -1305,6 +1308,7 @@ function mermaidFrontmatterLines(line: Line, opener: FenceOpener): string[] | nu
     '  markdownAutoWrap: false',
     '  flowchart:',
     '    wrappingWidth: 10000',
+    `    minNodeWidth: ${MERMAID_MIN_NODE_WIDTH}`,
     '---'
   ]
 }

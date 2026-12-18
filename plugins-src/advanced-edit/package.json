@@ -131,7 +131,7 @@
           "type": "boolean",
           "default": true,
           "title": "Mermaid 自动注入 frontmatter",
-          "description": "在 ```mermaid 行尾回车时，自动插入 frontmatter 配置块（字号与英文不换行），并让光标落到下一行。",
+          "description": "在 ```mermaid 行尾回车时，自动插入 frontmatter 配置块（字号、英文不换行与节点最小宽度），并让光标落到下一行。",
           "imark": {
             "kind": "boolean",
             "section": "Mermaid"

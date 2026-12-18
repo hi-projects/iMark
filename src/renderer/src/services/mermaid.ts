@@ -14,6 +14,16 @@ import type { MermaidConfig } from 'mermaid'
 
 export type MermaidTheme = 'light' | 'dark'
 
+/**
+ * 流程图节点标签区域的最小宽度。
+ *
+ * Mermaid 12 默认是 120px;短标签会被强行撑宽,而菱形节点的边长是按
+ * 「标签宽 + 标签高」算的,判断框会被放大到近 140px。用 Mermaid 自己的
+ * 配置项把最小值降下来,菱形和短节点都回到正常尺寸。Advanced Edit 注入的
+ * 默认 frontmatter 也写同一个值;单个图仍可在 frontmatter 里覆盖。
+ */
+export const MERMAID_MIN_NODE_WIDTH = 40
+
 const MAX_CACHE = 80
 const cache = new Map<string, string>()
 
@@ -48,6 +58,9 @@ function configFor(theme: MermaidTheme): MermaidConfig {
       fontFamily: FONT_FAMILY,
       fontSize: '15px',
       background: CARD_BG[theme]
+    },
+    flowchart: {
+      minNodeWidth: MERMAID_MIN_NODE_WIDTH
     }
   }
 }

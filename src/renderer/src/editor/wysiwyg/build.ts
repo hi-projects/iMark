@@ -1,7 +1,7 @@
 import { ensureSyntaxTree, syntaxTree, syntaxTreeAvailable } from '@codemirror/language'
 import type { SyntaxNode, Tree } from '@lezer/common'
-import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
-import { Transaction, type ChangeDesc, type EditorState, type Line, type Range, type Text } from '@codemirror/state'
+import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
+import { Transaction, type ChangeSet, type EditorState, type Line, type Range, type Text } from '@codemirror/state'
 import { getPendingFence } from '../pendingFence'
 import { mathNumbering } from '../mathNumbering'
 import { autoTitleChanges, caretGroupRange, codeTabsField } from './codeTabs'
@@ -138,6 +138,46 @@ function symbolGapDeco(cls: string): Decoration {
 }
 
 /**
+ * 符号与相邻文字之间的零宽隔离点。
+ *
+ * 空隙本身靠符号上的 `cm-md-symbol-gap-*` 的 margin 实现;这个零宽 widget
+ * 不占位置,只在 DOM 里把符号和后面的文字隔开。否则输入法组合的预编辑文字
+ * 会被浏览器直接塞进符号所在的 span 文本节点(span 变成 `)阿`),空隙于是
+ * 跑到 `阿` 右边;上屏重建拆开 span 后 `阿` 的位置就跳一格。
+ *
+ * side 决定插入点在它哪一侧(与符号的空隙在哪一侧相反):
+ *   - 空隙在符号右边(符号在左):side = -1,输入的文字插在隔离点之后;
+ *   - 空隙在符号左边(符号在右):side = 1,输入的文字插在隔离点之前。
+ */
+class SymbolGapStopWidget extends WidgetType {
+  constructor(readonly side: 1 | -1) {
+    super()
+  }
+  eq(other: WidgetType): boolean {
+    return other instanceof SymbolGapStopWidget && other.side === this.side
+  }
+  toDOM(): HTMLElement {
+    const el = document.createElement('span')
+    el.className = 'cm-md-symbol-gap-stop'
+    el.setAttribute('aria-hidden', 'true')
+    return el
+  }
+  ignoreEvent(): boolean {
+    return true
+  }
+}
+
+const symbolGapStopCache = new Map<number, Decoration>()
+function symbolGapStopDeco(side: 1 | -1): Decoration {
+  let d = symbolGapStopCache.get(side)
+  if (!d) {
+    d = Decoration.widget({ widget: new SymbolGapStopWidget(side), side })
+    symbolGapStopCache.set(side, d)
+  }
+  return d
+}
+
+/**
  * 符号与中文 / 英文之间补 1/8em 空隙(与 Chromium text-autospace 的宽度一致)。
  *
  * text-autospace 只处理汉字和拉丁字母 / 数字;`+`、`$`、`≈`、`()` 这类符号
@@ -146,7 +186,7 @@ function symbolGapDeco(cls: string): Decoration {
  */
 function addSymbolAutospace(
   state: EditorState,
-  ctx: RuleContext,
+  ctx: Pick<RuleContext, 'doc' | 'decos'>,
   from: number,
   to: number,
   inConflict: (from: number, to: number) => boolean
@@ -159,16 +199,34 @@ function addSymbolAutospace(
     if (left === '\n' || right === '\n') continue
     const leftSym = SPACE_SYMBOL.test(left)
     const rightSym = SPACE_SYMBOL.test(right)
-    // 只在「符号 ↔ 中文 / 英文」的边界补;两个符号之间、中文↔英文之间不补
+    if (!leftSym && !rightSym) continue
+    const leftPos = from + i
+    const rightPos = leftPos + 1
+    const symbolPos = leftSym ? leftPos : rightPos
+    if (leftSym && (inConflict(leftPos, leftPos + 1) || inNoAutospaceContext(state, leftPos))) {
+      continue
+    }
+    if (rightSym && (inConflict(rightPos, rightPos + 1) || inNoAutospaceContext(state, rightPos))) {
+      continue
+    }
+    /*
+     * 只要边界挨着符号就放隔离点(哪怕现在两边都是符号、还不需要留白):
+     * 光标停在这里输入符号或汉字时,新字才不会并进符号的 mark span,
+     * 组合期间新产生的空隙才能立刻挂在原来的符号 span 上(见 SymbolGapStopWidget)。
+     */
+    const boundary = from + i + 1
+    ctx.decos.push({
+      from: boundary,
+      to: boundary,
+      value: symbolGapStopDeco(leftSym ? -1 : 1)
+    })
+    // 留白只在「符号 ↔ 中文 / 英文」的边界补;两个符号之间、中文↔英文之间不补
     if (leftSym === rightSym) continue
     const other = leftSym ? right : left
     if (!CJK_CHAR.test(other) && !LATIN_WORD_CHAR.test(other)) continue
-    const pos = from + i + (leftSym ? 0 : 1)
-    if (inConflict(pos, pos + 1)) continue
-    if (inNoAutospaceContext(state, pos)) continue
     ctx.decos.push({
-      from: pos,
-      to: pos + 1,
+      from: symbolPos,
+      to: symbolPos + 1,
       value: symbolGapDeco(leftSym ? 'cm-md-symbol-gap-right' : 'cm-md-symbol-gap-left')
     })
   }
@@ -1543,32 +1601,99 @@ export class WysiwygPlugin {
   }
 
   /** 组合期间的临时态:平移装饰范围,并丢掉因变更而跨行的 replace(CM 禁止扩展提供跨行 replace) */
-  private remap(changes: ChangeDesc): void {
-    const doc = this.view.state.doc
+  private remap(changes: ChangeSet): void {
+    const state = this.view.state
+    const doc = state.doc
     const decos: Range<Decoration>[] = []
     const atomic: Range<Decoration>[] = []
-    const move = (set: DecorationSet, out: Range<Decoration>[]): void => {
+    /*
+     * 本次变更影响到的字符范围(新文档坐标):变更区间左右各扩一个字符,
+     * 用来重算符号留白。同一事务里相邻的变更合并成一段,避免重复挂装饰。
+     */
+    const rawRanges: { fromB: number; toB: number }[] = []
+    changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
+      rawRanges.push({ fromB, toB })
+    })
+    const spans: { from: number; to: number }[] = []
+    for (const range of rawRanges) {
+      const from = Math.max(0, range.fromB - 1)
+      const to = Math.min(doc.length, range.toB + 1)
+      const last = spans[spans.length - 1]
+      if (last && from <= last.to) last.to = Math.max(last.to, to)
+      else spans.push({ from, to })
+    }
+    /**
+     * 这个空隙标记的两侧字符对是否被本次变更波及。
+     * 留白标记挂在符号那个字上:gap-left 来自它左边的一对,不变;gap-right
+     * 来自它右边的一对。只删受影响的那一侧,另一侧原样保留。
+     */
+    const gapTouched = (cls: string, charPos: number): boolean => {
+      if (cls === 'cm-md-symbol-gap-left') {
+        return rawRanges.some(r => charPos >= r.fromB && charPos <= r.toB)
+      }
+      return rawRanges.some(r => charPos >= r.fromB - 1 && charPos <= r.toB - 1)
+    }
+    const stopTouched = (pos: number): boolean =>
+      rawRanges.some(r => pos >= r.fromB && pos <= r.toB)
+    const gapClassOf = (deco: Decoration): string | null => {
+      const cls = deco.spec.class
+      return cls === 'cm-md-symbol-gap-left' || cls === 'cm-md-symbol-gap-right' ? cls : null
+    }
+    const move = (set: DecorationSet, out: Range<Decoration>[], dropGaps: boolean): void => {
       for (const iter = set.iter(); iter.value; iter.next()) {
         /*
-         * 行装饰(Decoration.line)是零长度点。两端分别按 -1/+1 映射后,
-         * 零长度区间会被下面的判断当成"空区间"整体丢掉 —— 组合期间每敲一个字
-         * 都会走一次 remap,标题、表格宿主行、引用条这些行类装饰便会整片消失,
-         * 表格高度和整块版式当场跳动。点装饰只映射一次,保持 from === to。
+         * 行装饰(Decoration.line)是零长度点,只映射一次保持 from === to。
+         *
+         * 区间装饰按 CM 自己的边界语义映射:mark 两端不包含插入在边界上的字
+         * (startSide 为正、endSide 为负)。过去两端都用 -1/+1,组合输入插在
+         * `)` 后面时,补留白的 mark 会从 `)` 长成 `)阿`—— 空隙跑到 `阿` 右边,
+         * 上屏重建后回到 `)` 与 `阿` 之间,预编辑的 `阿` 就向右跳了一格。
          */
         const isPoint = iter.from === iter.to
-        const from = changes.mapPos(iter.from, -1)
-        const to = isPoint ? from : changes.mapPos(iter.to, 1)
+        const from = changes.mapPos(iter.from, iter.value.startSide)
+        const to = isPoint ? from : changes.mapPos(iter.to, iter.value.endSide)
         if (from > to) continue
-        // replace 装饰(mark 以外的)不允许跨行,跨了就丢弃,避免触发 CM 断言
         const spec = iter.value.spec
+        const gapCls = gapClassOf(iter.value)
+        if (to > from && dropGaps && gapCls && gapTouched(gapCls, from)) continue
+        if (isPoint && dropGaps && spec.widget instanceof SymbolGapStopWidget && stopTouched(from)) {
+          continue
+        }
+        // replace 装饰(mark 以外的)不允许跨行,跨了就丢弃,避免触发 CM 断言
         const isReplace = spec.widget !== undefined || spec.class === undefined
         if (isReplace && doc.lineAt(from).to < to) continue
         out.push({ from, to, value: iter.value })
       }
     }
-    move(this.decorations, decos)
-    move(this.atomicSet, atomic)
-    this.decorations = Decoration.set(decos, true)
+    move(this.decorations, decos, true)
+    move(this.atomicSet, atomic, false)
+    /*
+     * 组合中也要给新靠近的字符补符号留白:否则预编辑文字与上屏重建后的版式
+     * 差一层 1/8em 空隙,确认候选时整段字会横向跳动。
+     */
+    if (spans.length > 0) {
+      const conflicts = this.conflictsFor(doc)
+      const inConflict = (from: number, to: number): boolean =>
+        conflicts.some(block => from <= block.to && to >= block.from)
+      const ctx = { doc, decos }
+      for (const span of spans) addSymbolAutospace(state, ctx, span.from, span.to, inConflict)
+    }
+    // 多处变更合并重算时可能碰到未受影响的边界,同一位置的空隙 / 隔离点只留一个
+    const seen = new Set<string>()
+    const unique = decos.filter(range => {
+      const cls = gapClassOf(range.value)
+      const widget = range.value.spec.widget
+      const key = cls
+        ? `gap:${cls}:${range.from}`
+        : widget instanceof SymbolGapStopWidget
+          ? `stop:${widget.side}:${range.from}`
+          : null
+      if (!key) return true
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    this.decorations = Decoration.set(unique, true)
     this.atomicSet = Decoration.set(atomic, true)
     this.links = this.links
       .map(l => ({ ...l, from: changes.mapPos(l.from, -1), to: changes.mapPos(l.to, 1) }))

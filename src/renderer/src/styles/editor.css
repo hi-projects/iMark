@@ -103,6 +103,11 @@
 .cm-editor .cm-md-symbol-gap-right {
   margin-right: 0.125em;
 }
+/* 符号旁的零宽隔离点(见 wysiwyg/build.ts 的 SymbolGapStopWidget),不参与交互 */
+.cm-editor .cm-md-symbol-gap-stop {
+  pointer-events: none;
+  user-select: none;
+}
 
 /*
  * 行本身不留左右 padding。
@@ -1469,6 +1474,13 @@
   /* 点击一律交给 CodeMirror 按坐标映射回文档位置;SVG 里的 <a>/节点交互不能抢走
      mousedown,否则点图不进编辑态(表格 widget 用同一套做法) */
   pointer-events: none;
+  /*
+   * 关闭正文的自动留白:SVG 里 foreignObject 的 label 宽度是 Mermaid 按
+   * 不带 text-autospace 的字体度量算出来的;放进 .cm-content 后若继承
+   * text-autospace: normal,中文与英文之间会再被浏览器多撑宽几个 px,
+   * 超出 foreignObject 的部分直接被裁掉(标签右侧文字显示不全)。
+   */
+  text-autospace: no-autospace;
 }
 
 /*

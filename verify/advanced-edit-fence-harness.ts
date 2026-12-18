@@ -164,10 +164,11 @@ async function main(): Promise<void> {
       lines[5] === '  markdownAutoWrap: false' &&
       lines[6] === '  flowchart:' &&
       lines[7] === '    wrappingWidth: 10000' &&
-      lines[8] === '---',
+      lines[8] === '    minNodeWidth: 40' &&
+      lines[9] === '---',
     JSON.stringify(lines)
   )
-  check('frontmatter 下面留一条空行', lines[9] === '' && lines[10] === '```', JSON.stringify(lines))
+  check('frontmatter 下面留一条空行', lines[10] === '' && lines[11] === '```', JSON.stringify(lines))
   const cursor = await evalJs<{ text: string; prev: string }>(`
     (() => {
       const cursor = document.querySelector('.cm-cursor')?.getBoundingClientRect()

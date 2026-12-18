@@ -168,7 +168,7 @@ const EXPORT_CSS = `
   .hljs-type, .hljs-class .hljs-title { color: #953800; }
   .hljs-deletion { color: #82071e; }
   .mermaid-diagram { margin: 1.2em 0; padding: 12px; border: 1px solid #d8dee4; border-radius: 8px; background: #f6f8fa; text-align: center; overflow-x: auto; }
-  .mermaid-diagram svg { max-width: 100%; height: auto; }
+  .mermaid-diagram svg { max-width: 100%; height: auto; text-autospace: no-autospace; }
   .mermaid-diagram-error { color: #cf222e; text-align: left; font-family: "Cascadia Code", Consolas, monospace; font-size: 0.9em; }
   .mermaid-diagram-error p { margin: 0; }
   .mermaid-diagram-error pre { background: transparent; padding: 0; margin: 0.6em 0 0; }

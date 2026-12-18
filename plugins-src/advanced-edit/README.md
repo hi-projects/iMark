@@ -33,6 +33,7 @@ config:
   markdownAutoWrap: false
   flowchart:
     wrappingWidth: 10000
+    minNodeWidth: 40
 ---
 ▮
 ```
@@ -40,6 +41,7 @@ config:
 
 - 字号来自设置里的「Mermaid 字号（px）」，只影响这一段图表；
 - 同时写入不换行配置（关闭 markdown 自动换行、放宽流程图节点宽度），让英文标签保持在一行内显示；
+- minNodeWidth 设为 40，避免 Mermaid 默认的 120px 最小标签宽度把判断菱形撑大；需要更大或更小时可在 frontmatter 里改这一项；
 - 关掉「Mermaid 自动注入 frontmatter」后恢复普通的空块回车行为；
 - 引用 / 列表里的 Mermaid 围栏同样生效，frontmatter 每行都会带上同样的容器前缀。
 
