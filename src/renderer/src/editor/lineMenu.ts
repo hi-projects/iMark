@@ -22,7 +22,7 @@ import type { EditorState, Extension, Line } from '@codemirror/state'
 import type { SyntaxNode } from '@lezer/common'
 import {
   closeLineMenu,
-  lineMenuEntries,
+  hasLineMenuEntries,
   lineMenuRefreshEffect,
   lineMenuStore,
   openLineMenu
@@ -65,6 +65,8 @@ class LinePlusOverlay {
   private destroyed = false
   private scheduled = false
   private line = 1
+  /** 上次写进 DOM 的位置指纹:值没变就不再碰 style,避免每键都引发样式重算 */
+  private appliedKey = ''
 
   constructor(private readonly view: EditorView) {
     const anchor = document.createElement('span')
@@ -107,9 +109,13 @@ class LinePlusOverlay {
      * geometryChanged:装饰在**后一轮**更新里才加上的版式类(段落裁边、按需
      * 解析完成后的重建)也会改变文字行位置。只盯着 doc/selection 会漏掉它,
      * 表现为「+」停在裁边前的位置(实测差 5px = 半份行距)。
+     *
+     * docChanged 本身不算重排原因:光标还在同一行里打字时,行首坐标不会变
+     * (换行 / 行数变化会改变 line.number 或 mounted 状态;字号 / 行高 / 折行
+     * 变化会由 geometryChanged 兜底)。以前每打一个字都做一次 microtask +
+     * requestMeasure 测量,是打字链路里最贵的固定开销之一。
      */
-    const relayout =
-      update.docChanged || update.viewportChanged || update.geometryChanged || refresh
+    const relayout = update.viewportChanged || update.geometryChanged || refresh
     if (!update.selectionSet && !relayout) return
     const state = update.state
     const line = state.doc.lineAt(state.selection.main.head)
@@ -119,8 +125,8 @@ class LinePlusOverlay {
       return
     }
     /*
-     * 光标在行内移动不改变按钮位置:同一行、按钮已经挂着时,只有版式变化
-     * 才需要重新量。换行或第一次出现则必须重排。
+     * 光标在行内移动 / 在同一行里输入都不改变按钮位置:同一行、按钮已经挂着时,
+     * 只有版式变化才需要重新量。换行或第一次出现则必须重排。
      */
     if (!this.mounted || line.number !== this.line || relayout) {
       this.schedule()
@@ -161,7 +167,7 @@ class LinePlusOverlay {
   /** 这一行该不该画「+」:纯语法判断,不读布局 */
   private visible(state: EditorState, line: Line): boolean {
     // 没有扩展贡献菜单条目时不画按钮 —— 免得点了弹出一个空菜单
-    if (lineMenuEntries().length === 0) return false
+    if (!hasLineMenuEntries()) return false
     // 引用行不画:见 inBlockquote
     if (inBlockquote(state, line.from)) return false
     // 代码块 / 块级公式 / 表格里不画:见 NO_PLUS_NODES
@@ -235,12 +241,18 @@ class LinePlusOverlay {
     if (this.destroyed) return
     this.line = spot.line
     if (!spot.visible) {
+      const key = `hidden:${spot.line}`
+      if (key === this.appliedKey) return
+      this.appliedKey = key
       if (this.mounted) {
         this.anchor.remove()
         this.mounted = false
       }
       return
     }
+    const key = `${spot.line}|${spot.left.toFixed(2)}|${spot.top.toFixed(2)}|${spot.height.toFixed(2)}`
+    if (key === this.appliedKey && this.mounted) return
+    this.appliedKey = key
     this.button.dataset.line = String(spot.line)
     if (!this.mounted) {
       this.view.scrollDOM.appendChild(this.anchor)

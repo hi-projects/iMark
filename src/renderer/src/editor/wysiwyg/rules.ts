@@ -22,7 +22,7 @@ import { touches, touchesLines } from './selection'
 import { parseInlineTag } from '../../services/inlineHtml'
 import { fitWidths, parseWidthsDirectiveLine } from '../../services/tableWidths'
 import { mathContentRange, mathSource } from '../math'
-import { currentMermaidTheme } from '../../services/mermaid'
+import { currentMermaidTheme, type MermaidTheme } from '../../services/mermaid'
 import { resolveImageSrc } from '../../utils/text'
 import {
   codeGroupAt,
@@ -129,10 +129,67 @@ function addMark(ctx: RuleContext, from: number, to: number, cls: string): void 
   if (to > from) ctx.decos.push({ from, to, value: markDeco(cls) })
 }
 
+const lineDecoCache = new Map<string, Decoration>()
+
+/** 按 class 缓存 LineDecoration:每次重建都会给每条可见行挂装饰,省下重复分配 */
+export function lineDeco(cls: string): Decoration {
+  let d = lineDecoCache.get(cls)
+  if (!d) {
+    d = Decoration.line({ class: cls })
+    lineDecoCache.set(cls, d)
+  }
+  return d
+}
+
+/*
+ * 无状态 widget 实例缓存。
+ *
+ * 这些 widget 的 DOM 只由构造参数决定、实例本身不保存 DOM/交互状态,每次重建
+ * 复用同一个实例可以省掉分配与重复的 KaTeX 配置准备;`eq` 仍按内容比较,DOM
+ * 复用语义不变。TableWidget / CheckboxWidget 含绝对位置状态,不在此列。
+ */
+const htmlBreakWidget = new HtmlBreakWidget()
+const hrWidget = new HrWidget()
+
+const codeCopyCache = new Map<string, CodeCopyWidget>()
+function codeCopyWidget(source: string): CodeCopyWidget {
+  let w = codeCopyCache.get(source)
+  if (!w) {
+    if (codeCopyCache.size > 200) codeCopyCache.clear()
+    w = new CodeCopyWidget(source)
+    codeCopyCache.set(source, w)
+  }
+  return w
+}
+
+const mathWidgetCache = new Map<string, MathWidget>()
+function mathWidget(tex: string, displayMode: boolean, startNo = 1): MathWidget {
+  const key = `${displayMode ? '1' : '0'}|${startNo}|${tex}`
+  let w = mathWidgetCache.get(key)
+  if (!w) {
+    if (mathWidgetCache.size > 200) mathWidgetCache.clear()
+    w = new MathWidget(tex, displayMode, startNo)
+    mathWidgetCache.set(key, w)
+  }
+  return w
+}
+
+const mermaidWidgetCache = new Map<string, MermaidWidget>()
+function mermaidWidget(source: string, theme: MermaidTheme): MermaidWidget {
+  const key = `${theme}\u0000${source}`
+  let w = mermaidWidgetCache.get(key)
+  if (!w) {
+    if (mermaidWidgetCache.size > 100) mermaidWidgetCache.clear()
+    w = new MermaidWidget(source, theme)
+    mermaidWidgetCache.set(key, w)
+  }
+  return w
+}
+
 function addLine(ctx: RuleContext, pos: number, cls: string): void {
   const line = ctx.doc.lineAt(pos)
   ctx.decorated.add(line.from)
-  ctx.decos.push({ from: line.from, to: line.from, value: Decoration.line({ class: cls }) })
+  ctx.decos.push({ from: line.from, to: line.from, value: lineDeco(cls) })
 }
 
 /**
@@ -197,13 +254,14 @@ function isIndentedHeading(ctx: RuleContext, node: SyntaxNode): boolean {
  * CM 不允许扩展提供跨行 replace,跨行会直接抛 RangeError 并把视图 DOM 搞坏,
  * 所以这里兜底拦掉(少数多行语法如跨行链接的 `](url` 段只能保持源码态)。
  */
+const emptyReplaceDeco = Decoration.replace({})
+
 function hide(ctx: RuleContext, from: number, to: number): void {
   if (from >= to) return
   if (from < ctx.visibleFrom || to > ctx.visibleTo) return
   if (ctx.doc.lineAt(from).to < to) return
-  const deco = Decoration.replace({})
-  ctx.decos.push({ from, to, value: deco })
-  ctx.atomic.push({ from, to, value: deco })
+  ctx.decos.push({ from, to, value: emptyReplaceDeco })
+  ctx.atomic.push({ from, to, value: emptyReplaceDeco })
 }
 
 /** 用 widget 替换一段文本(checkbox / image / math / hr);同样不允许跨行 */
@@ -895,6 +953,27 @@ function readTable(doc: Text, table: SyntaxNode): TableSpec | null {
   }
 }
 
+/*
+ * 表格解析结果按 (文档 Text, 表格范围) 缓存。
+ *
+ * 同一份文档上移动选区 / 滚动导致重建时,表格源码没变、绝对位置也没变,
+ * 不必每次重新 scanRow 所有单元格;文档一改就是新的 Text 对象,缓存自然失效。
+ */
+const tableSpecCache = new WeakMap<Text, Map<string, TableSpec>>()
+function cachedReadTable(doc: Text, table: SyntaxNode): TableSpec | null {
+  let map = tableSpecCache.get(doc)
+  if (!map) {
+    map = new Map()
+    tableSpecCache.set(doc, map)
+  }
+  const key = `${table.from}:${table.to}`
+  const hit = map.get(key)
+  if (hit) return hit
+  const spec = readTable(doc, table)
+  if (spec) map.set(key, spec)
+  return spec
+}
+
 // ---------- 围栏代码块 ----------
 
 /** 围栏的 info string 里的语言名(```mermaid 或 ```mermaid title=... 都取 mermaid) */
@@ -952,7 +1031,7 @@ function addCodeCopy(ctx: RuleContext, code: SyntaxNode, at?: number): void {
   ctx.decos.push({
     from: pos,
     to: pos,
-    value: Decoration.widget({ widget: new CodeCopyWidget(source), side: 1 })
+    value: Decoration.widget({ widget: codeCopyWidget(source), side: 1 })
   })
 }
 
@@ -1289,7 +1368,7 @@ function styleInlineHtmlTag(tag: SyntaxNode, ctx: RuleContext): void {
   if (parsed.closing) return
   if (parsed.void) {
     if (!showsSource(ctx, tag.from, tag.to)) {
-      hideWithWidget(ctx, tag.from, tag.to, new HtmlBreakWidget())
+      hideWithWidget(ctx, tag.from, tag.to, htmlBreakWidget)
     }
     return
   }
@@ -1517,7 +1596,7 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
          */
         const firstLineVisible = firstLine.from >= ctx.visibleFrom && firstLine.to <= ctx.visibleTo
         if (firstLineVisible && !showsSourceLines(ctx, node.from, node.to)) {
-          const widget = new MermaidWidget(readCodeSource(ctx.doc, code), currentMermaidTheme())
+          const widget = mermaidWidget(readCodeSource(ctx.doc, code), currentMermaidTheme())
           // 宿主行行高归零(见 CSS):图表块的高度完全交给 widget,别让一行
           // 正文的行距在边界上凭空多出上下各一截
           addLine(ctx, firstLine.from, 'cm-md-mermaid-host')
@@ -1686,7 +1765,7 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
         // 源码态:内容加淡底,便于看出公式边界
         ctx.decos.push({ from: content.from, to: content.to, value: markDeco('cm-md-math-src') })
       } else {
-        hideWithWidget(ctx, node.from, node.to, new MathWidget(mathSource(ctx.doc, node.node), false))
+        hideWithWidget(ctx, node.from, node.to, mathWidget(mathSource(ctx.doc, node.node), false))
       }
       return false
     }
@@ -1711,7 +1790,7 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
       if (firstLine.number === lastLine.number) {
         // 单行 $$...$$:直接整体替换
         addLine(ctx, firstLine.from, 'cm-md-math-host')
-        hideWithWidget(ctx, node.from, node.to, new MathWidget(tex, true, ctx.mathStartAt(node.from)))
+        hideWithWidget(ctx, node.from, node.to, mathWidget(tex, true, ctx.mathStartAt(node.from)))
         return false
       }
       /*
@@ -1730,7 +1809,7 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
         ctx,
         firstLine.from,
         firstLine.to,
-        new MathWidget(tex, true, ctx.mathStartAt(node.from))
+        mathWidget(tex, true, ctx.mathStartAt(node.from))
       )
       for (let n = firstLine.number + 1; n <= lastLine.number; n++) {
         const line = ctx.doc.line(n)
@@ -1788,14 +1867,14 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
     case 'HorizontalRule': {
       if (lineUntouched(ctx, node.from)) {
         const line = ctx.doc.lineAt(node.from)
-        hideWithWidget(ctx, node.from, line.to, new HrWidget())
+        hideWithWidget(ctx, node.from, line.to, hrWidget)
       }
       return false
     }
 
     // ----- 表格(整块渲染成真表格,单元格就地编辑) -----
     case 'Table': {
-      const spec = readTable(ctx.doc, node.node)
+      const spec = cachedReadTable(ctx.doc, node.node)
       const firstLine = ctx.doc.lineAt(node.from)
       /*
        * 表首行必须完整落在视口里才能渲染 —— 这不是防御性编程,是这套做法本身的约束:

@@ -34,7 +34,7 @@ const decorationField = StateField.define<ReadonlyMap<string, ExtensionDecoratio
       return next
     }
 
-    if (tr.docChanged) {
+    if (tr.docChanged && value.size > 0) {
       const mapped = new Map<string, ExtensionDecorationEntry>()
       for (const [typeId, entry] of value) {
         const ranges = entry.ranges

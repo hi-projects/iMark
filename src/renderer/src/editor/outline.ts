@@ -26,6 +26,19 @@ function headingInlineSource(raw: string): string {
   return raw.replace(/^#{1,6}\s*/, '').replace(/\s*#+\s*$/, '').trim()
 }
 
+/** 标题行文本 → 纯文本/行内 HTML 的缓存(纯函数结果;停手后刷新大纲时复用) */
+const headingRenderCache = new Map<string, { text: string; html: string }>()
+function cachedHeadingRender(raw: string): { text: string; html: string } {
+  const hit = headingRenderCache.get(raw)
+  if (hit) return hit
+  const text = plainHeadingText(raw)
+  const source = headingInlineSource(raw)
+  const render = { text, html: text ? renderHeadingInline(source) : '' }
+  if (headingRenderCache.size > 1000) headingRenderCache.clear()
+  headingRenderCache.set(raw, render)
+  return render
+}
+
 /**
  * 从语法树提取全文档标题(ATX + Setext)。
  * 用语法树而非正则扫描,避免代码块/引用内的 `#` 误判。
@@ -83,12 +96,11 @@ export function extractOutline(state: EditorState): OutlineItem[] {
       if (level == null) return
       // SetextHeading 的 node 覆盖下划线行,只取首行文本;ATX 首行即整行
       const line = state.doc.lineAt(node.from)
-      const text = plainHeadingText(line.text)
-      const source = headingInlineSource(line.text)
+      const { text, html } = cachedHeadingRender(line.text)
       items.push({
         level,
         text: text || '(无标题文本)',
-        html: text ? renderHeadingInline(source) : '',
+        html,
         from: node.from,
         line: line.number
       })
@@ -137,8 +149,33 @@ function visibleTop(view: EditorView): number {
   return view.lineBlockAtHeight(scrolled + JUMP_MARGIN).from
 }
 
+/**
+ * 把「更新大纲激活项」推到下一帧,同一帧内多次调用只算一次。
+ *
+ * 不能在 updateListener 里同步调 updateActiveOutline:visibleTop() 要读
+ * scrollDOM.getBoundingClientRect() / lineBlockAtHeight(),而事务刚改完 DOM、
+ * CM 的测量还排在 rAF 里;在 updateState==0 的监听器里读布局会触发
+ * readMeasured() → 同步跑一遍整屏 measure(),把本来下一帧才做的布局测量
+ * 硬生生拉进每次按键/光标移动的同步路径里(输入法组合时更明显)。
+ */
+let activeOutlineFrame = 0
+export function scheduleActiveOutline(view: EditorView): void {
+  if (activeOutlineFrame) return
+  activeOutlineFrame = requestAnimationFrame(() => {
+    activeOutlineFrame = 0
+    try {
+      if (!view.dom.isConnected) return
+      updateActiveOutline(view)
+    } catch {
+      /* 视图已销毁 */
+    }
+  })
+}
+
 /** 滚动跟随:视口顶部所在章节的标题高亮 */
 export function updateActiveOutline(view: EditorView): void {
+  // 侧栏收起时不读布局、不写响应式状态;重新展开时由 OutlineSidebar 补一次刷新
+  if (!appStore.outlineVisible) return
   const items = activeTab()?.outline ?? []
   if (items.length === 0) {
     appStore.outlineActive = null
@@ -146,7 +183,7 @@ export function updateActiveOutline(view: EditorView): void {
   }
   // 点过大纲:在被点的那一条上停住,直到用户自己滚动(见 pinned)
   if (pinned) {
-    appStore.outlineActive = pinned.from
+    if (appStore.outlineActive !== pinned.from) appStore.outlineActive = pinned.from
     return
   }
   const top = visibleTop(view)
@@ -155,7 +192,8 @@ export function updateActiveOutline(view: EditorView): void {
     if (it.from <= top) active = it
     else break
   }
-  appStore.outlineActive = active ? active.from : null
+  const next = active ? active.from : null
+  if (appStore.outlineActive !== next) appStore.outlineActive = next
 }
 
 /** 跳转后的第一次滚动是它自己造成的,记下落点;之后的滚动离开落点就解除钉子 */

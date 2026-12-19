@@ -10,6 +10,7 @@
  */
 
 import { syntaxTree } from '@codemirror/language'
+import type { SyntaxNode } from '@lezer/common'
 import type { Extension } from '@codemirror/state'
 import { ViewPlugin, type EditorView, type ViewUpdate } from '@codemirror/view'
 import katex from 'katex'
@@ -141,20 +142,31 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(value, max))
 }
 
+/** 文档里是否可能含有公式定界符(没有时不必每键查语法树) */
+function hasMathMarker(text: string): boolean {
+  return text.includes('$') || text.includes('\\[') || text.includes('\\(')
+}
+
 const mathPreviewPlugin = ViewPlugin.fromClass(
   class {
     private readonly el: HTMLElement
+    /** 当前文档是否出现过公式定界符;false 时可跳过 cursorInMath 的语法树查询 */
+    private mayHaveMath: boolean
     /** 当前预览的公式(文档一变位置就可能变,滚动时靠它重算坐标) */
     private hit: MathHit | null = null
     /** 上一次真正渲染的源码;光移光标不重渲染 KaTeX */
     private rendered: { tex: string; display: boolean } | null = null
     private scrollRaf = 0
     private refreshTimer: ReturnType<typeof setTimeout> | undefined
+    /** 浮层当前是否处于隐藏态(display:none),避免每次选区变化都重写 style */
+    private hiddenBox = true
 
     constructor(readonly view: EditorView) {
+      this.mayHaveMath = hasMathMarker(view.state.doc.toString())
       this.el = document.createElement('div')
       this.el.className = 'cm-md-math-preview'
       this.el.setAttribute('aria-hidden', 'true')
+      this.el.style.display = 'none'
       view.dom.appendChild(this.el)
       this.scheduleRefresh()
       // 滚动不产生事务(视口没跨出可见区时),预览得自己跟着源码走
@@ -163,14 +175,65 @@ const mathPreviewPlugin = ViewPlugin.fromClass(
     }
 
     update(update: ViewUpdate): void {
+      if (update.docChanged && !this.mayHaveMath) {
+        update.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
+          if (!this.mayHaveMath && hasMathMarker(inserted.toString())) this.mayHaveMath = true
+        })
+      }
       if (
         update.docChanged ||
         update.selectionSet ||
         update.focusChanged ||
         update.viewportChanged
       ) {
-        this.scheduleRefresh()
+        if (this.needsRefresh(update)) this.scheduleRefresh()
       }
+    }
+
+    /** 当前光标是否落在某个公式节点里(只查语法树,不读布局、不渲染 KaTeX) */
+    private cursorInMath(): boolean {
+      const state = this.view.state
+      const head = state.selection.main.head
+      const tree = syntaxTree(state)
+      for (const bias of [-1, 1] as const) {
+        let node: SyntaxNode | null = tree.resolveInner(head, bias)
+        while (node.parent && !isMathNode(node.name)) node = node.parent
+        if (isMathNode(node.name) && head >= node.from && head <= node.to) return true
+      }
+      return false
+    }
+
+    /**
+     * 没有公式在附近时不必排刷新:普通文档里每一次按键/光标移动之前都会
+     * setTimeout(0) 再写一遍 style,白白增加定时器与样式重算。
+     */
+    private needsRefresh(update: ViewUpdate): boolean {
+      if (!this.view.hasFocus) return !this.hiddenBox || this.hit !== null
+      if (this.hit !== null) return true
+      if (!this.mayHaveMath) return false
+      if (
+        !update.docChanged &&
+        !update.selectionSet &&
+        !update.focusChanged &&
+        !update.viewportChanged
+      ) {
+        return false
+      }
+      return this.cursorInMath()
+    }
+
+    private showBox(): void {
+      if (!this.hiddenBox) return
+      this.hiddenBox = false
+      this.el.style.display = 'block'
+      this.el.style.visibility = 'hidden'
+    }
+
+    private hideBox(): void {
+      if (this.hiddenBox) return
+      this.hiddenBox = true
+      this.el.style.visibility = 'hidden'
+      this.el.style.display = 'none'
     }
 
     destroy(): void {
@@ -211,10 +274,10 @@ const mathPreviewPlugin = ViewPlugin.fromClass(
       if (!hit) {
         // 只藏 visibility 在某些合成层上会留下「幽灵」副本(看起来像多了一个
         // 公式块、点它却没反应)。整块从绘制树里拿掉才稳。
-        this.el.style.display = 'none'
+        this.hideBox()
         return
       }
-      this.el.style.display = 'block'
+      this.showBox()
       if (this.rendered?.tex !== hit.tex || this.rendered.display !== hit.display) {
         this.render(hit)
       }
@@ -226,10 +289,10 @@ const mathPreviewPlugin = ViewPlugin.fromClass(
       const hit = this.hit
       this.el.style.visibility = 'hidden'
       if (!hit) {
-        this.el.style.display = 'none'
+        this.hideBox()
         return
       }
-      this.el.style.display = 'block'
+      this.showBox()
       this.place(hit)
     }
 
@@ -272,7 +335,7 @@ const mathPreviewPlugin = ViewPlugin.fromClass(
       const pane = this.view.dom.getBoundingClientRect()
       // 公式已经滚出编辑区(或本来就在视口外):没有参照物,不显示
       if (box.bottom < pane.top || box.top > pane.bottom) {
-        this.el.style.display = 'none'
+        this.hideBox()
         return
       }
 
@@ -303,8 +366,7 @@ const mathPreviewPlugin = ViewPlugin.fromClass(
       }
       if (x === null || y === null) {
         // 四个方向都没有不压住源码的位置:让源码保持完整可见更重要
-        this.el.style.display = 'none'
-        this.el.style.visibility = 'hidden'
+        this.hideBox()
         return
       }
       this.el.style.left = `${Math.round(x)}px`

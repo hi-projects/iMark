@@ -2,7 +2,7 @@
 import { computed, watch } from 'vue'
 import type { EditorView } from '@codemirror/view'
 import { activeTab, appStore, editorHolder, type OutlineItem } from '../stores/app'
-import { jumpToHeading } from '../editor/outline'
+import { jumpToHeading, updateActiveOutline } from '../editor/outline'
 
 const outline = computed(() => activeTab()?.outline ?? [])
 const itemEls = new Map<number, HTMLElement>()
@@ -18,6 +18,16 @@ watch(
   pos => {
     if (pos == null) return
     itemEls.get(pos)?.scrollIntoView({ block: 'nearest' })
+  }
+)
+
+// 侧栏收起期间不跟随滚动大纲;展开时按当前视口补算一次激活项
+watch(
+  () => appStore.outlineVisible,
+  visible => {
+    if (!visible) return
+    const view = editorHolder.view
+    if (view) updateActiveOutline(view)
   }
 )
 

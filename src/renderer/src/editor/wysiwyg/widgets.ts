@@ -1,5 +1,5 @@
 import { WidgetType, type EditorView } from '@codemirror/view'
-import { type Line, type Text, type Transaction, type TransactionSpec } from '@codemirror/state'
+import { type ChangeSet, type Line, type Text, type Transaction, type TransactionSpec } from '@codemirror/state'
 import { redo, undo } from '@codemirror/commands'
 import { syntaxTree } from '@codemirror/language'
 import katex from 'katex'
@@ -127,8 +127,8 @@ export class HtmlBreakWidget extends WidgetType {
 export class CheckboxWidget extends WidgetType {
   constructor(
     readonly checked: boolean,
-    readonly pos: number,
-    readonly len: number
+    public pos: number,
+    public len: number
   ) {
     super()
   }
@@ -136,6 +136,17 @@ export class CheckboxWidget extends WidgetType {
   // pos 必须参与比较:若忽略 pos,文档变化后装饰虽重建但旧 DOM(携带旧 pos)被复用,点击会写错位置
   eq(other: CheckboxWidget): boolean {
     return other.checked === this.checked && other.pos === this.pos && other.len === this.len
+  }
+
+  /**
+   * 文档在别处增删字符时平移自己的源码位置(普通输入快速路径用)。
+   * DOM 点击处理器闭包读的是 this.pos/this.len,平移后仍然指向正确位置。
+   */
+  shift(changes: ChangeSet): void {
+    const pos = changes.mapPos(this.pos, 1)
+    const end = changes.mapPos(this.pos + this.len, -1)
+    this.pos = pos
+    this.len = Math.max(0, end - pos)
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -490,6 +501,8 @@ interface TableDomState {
 }
 
 const tableStates = new WeakMap<HTMLElement, TableDomState>()
+/** 某个 TableSpec 对应的已渲染表格状态(快速平移 widget 位置时用来同步 tableFrom) */
+const tableStateBySpec = new WeakMap<TableSpec, TableDomState>()
 /** 当前以渲染态呈现的表格。光标贴边按 Delete/Backspace 时要先找到它,整表选中 */
 const renderedTables = new Set<TableDomState>()
 /**
@@ -1128,6 +1141,15 @@ function syncCells(state: TableDomState): void {
    * 所以先拿一份旧值做比较,循环结束后再整体更新。
    */
   const prevAligns = state.aligns
+  let changed = prevAligns.length !== model.align.length
+  if (!changed) {
+    for (let c = 0; c < model.align.length; c++) {
+      if (prevAligns[c] !== model.align[c]) {
+        changed = true
+        break
+      }
+    }
+  }
   for (let r = 0; r < shapes.length; r++) {
     for (let c = 0; c < shapes[r].cells.length; c++) {
       const el = state.rows[r][c]
@@ -1138,16 +1160,18 @@ function syncCells(state: TableDomState): void {
       if (state.rendered[r]?.[c] === text && prevAligns[c] === align) continue
       renderCell(el, text, align)
       state.rendered[r][c] = text
+      changed = true
     }
   }
   state.aligns = model.align.slice()
   // 拖动过程中 DOM 上是临时宽度,别被还没写回源码的旧模型冲掉
   if (!state.resizing && !sameWidths(state.widths, model.widths)) {
     applyColumnWidths(state, model.widths)
+    changed = true
   }
   applySelectionClasses(state)
-  // 内容变长/变短会改行高,控件的落点要跟着重新算
-  scheduleLayout(state)
+  // 内容/对齐/列宽变了才可能改行高或控件落点;仅位置平移时不必再排布局
+  if (changed) scheduleLayout(state)
 }
 
 /**
@@ -2500,6 +2524,7 @@ export class TableWidget extends WidgetType {
       autoFocusPending: false
     }
     tableStates.set(wrap, state)
+    tableStateBySpec.set(this.spec, state)
     renderedTables.add(state)
     bindTableEvents(state)
     buildStructure(state)
@@ -2538,6 +2563,7 @@ export class TableWidget extends WidgetType {
     state.tableFrom = this.spec.from
     state.view = view
     state.model = this.spec
+    tableStateBySpec.set(this.spec, state)
     syncCells(state)
     return true
   }
@@ -2580,6 +2606,51 @@ export class TableWidget extends WidgetType {
     tableStates.delete(dom)
     renderedTables.delete(state)
   }
+}
+
+/** 表格源模型里的所有绝对位置按变更平移 */
+function shiftTableSpec(spec: TableSpec, changes: ChangeSet): void {
+  const map = (pos: number): number => changes.mapPos(pos, 1)
+  spec.from = map(spec.from)
+  spec.to = map(spec.to)
+  spec.protectFrom = map(spec.protectFrom)
+  spec.protectTo = map(spec.protectTo)
+  spec.delimiter.from = map(spec.delimiter.from)
+  spec.delimiter.to = map(spec.delimiter.to)
+  if (spec.widthLine) {
+    spec.widthLine.from = map(spec.widthLine.from)
+    spec.widthLine.to = map(spec.widthLine.to)
+    spec.widthLine.textFrom = map(spec.widthLine.textFrom)
+    spec.widthLine.textTo = map(spec.widthLine.textTo)
+  }
+  const rows = [spec.head, ...spec.body]
+  for (const row of rows) {
+    row.from = map(row.from)
+    row.to = map(row.to)
+    for (const cell of row.cells) {
+      cell.from = map(cell.from)
+      cell.to = map(cell.to)
+    }
+  }
+}
+
+/**
+ * 表格 widget 能否走「只平移位置」的快速路径。
+ *
+ * 正在编辑单元格 / 拖列宽时内部状态与模型不一致,交给完整重建的 updateDOM 处理。
+ */
+export function canShiftTablePositions(widget: TableWidget): boolean {
+  const state = tableStateBySpec.get(widget.spec)
+  if (!state) return true
+  return !state.resizing && !state.active && state.model === widget.spec
+}
+
+/** 平移表格 widget 的源码位置;已渲染的 DOM 状态共用同一个 TableSpec 对象,随之生效 */
+export function shiftTablePositions(widget: TableWidget, changes: ChangeSet): void {
+  const spec = widget.spec
+  shiftTableSpec(spec, changes)
+  const state = tableStateBySpec.get(spec)
+  if (state) state.tableFrom = spec.from
 }
 
 function bindTableEvents(state: TableDomState): void {
@@ -3303,9 +3374,13 @@ export function caretOutsideRenderedTable(
   for (const state of renderedTables) {
     if (state.view !== view) continue
     const model = state.model
-    const rect = state.table.getBoundingClientRect()
     const aboveBlank = blankAboveTable(doc, model)
     const belowBlank = blankBelowTable(doc, model)
+    // 落点不在受保护范围、又没有相邻结构空行时,不可能命中这张表,先别读布局
+    if (!aboveBlank && !belowBlank && (pos < model.protectFrom || pos > model.protectTo)) {
+      continue
+    }
+    const rect = state.table.getBoundingClientRect()
     /*
      * 点在表格正上 / 正下的结构空行上:光标就停在这条空行(和普通空行一样
      * 可以输入),不再跳到上一段末尾 / 下一段中间。

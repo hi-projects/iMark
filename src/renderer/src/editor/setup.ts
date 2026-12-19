@@ -1,6 +1,6 @@
 import { Compartment, EditorState, type Extension } from '@codemirror/state'
 import { EditorView, keymap, type ViewUpdate } from '@codemirror/view'
-import { drawSelectionAligned } from './selection'
+import { lineBoxSelection } from './lineBoxSelection'
 import { clickCoordsFix } from './clickCoordsFix'
 import { completionKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
@@ -22,7 +22,7 @@ import { codeTabsField, codeTabsStripField } from './wysiwyg/codeTabs'
 import { emptyFenceDeleteFilter, emptyMathBlockDeleteFilter } from './fenceCleanup'
 import { imagePaste } from './imagePaste'
 import { imageRestore } from './imageRestore'
-import { clearOutlinePin, outlineFollower, updateActiveOutline } from './outline'
+import { clearOutlinePin, outlineFollower, scheduleActiveOutline } from './outline'
 import { tablePaste } from './tablePaste'
 import { installImeTracking } from './ime'
 
@@ -126,7 +126,7 @@ export function buildExtensions(
     EditorState.transactionFilter.of(tr => emptyFenceDeleteFilter(tr)),
     // 空公式块的 `$$` / `\[` 定界符删掉一个字符,整块一起删
     EditorState.transactionFilter.of(tr => emptyMathBlockDeleteFilter(tr)),
-    drawSelectionAligned(),
+    lineBoxSelection(),
     clickCoordsFix(),
     editorTheme,
     history(),
@@ -206,7 +206,8 @@ export function buildExtensions(
       // 文档一变,大纲里的偏移量就重排了,点击留下的高亮钉子作废
       if (update.docChanged) clearOutlinePin()
       if (update.viewportChanged || update.docChanged || update.selectionSet) {
-        updateActiveOutline(update.view)
+        // 推到下一帧再读布局:同步读会在事务中强制跑一遍整屏 measure(见 outline.ts)
+        scheduleActiveOutline(update.view)
       }
     })
   ]

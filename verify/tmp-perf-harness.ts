@@ -18,7 +18,7 @@ async function main(): Promise<void> {
   ;(dialog as unknown as { showSaveDialog: unknown }).showSaveDialog = async () => ({ canceled: true, filePath: undefined })
   ;(dialog as unknown as { showMessageBoxSync: unknown }).showMessageBoxSync = () => 1
   ;(dialog as unknown as { showMessageBox: unknown }).showMessageBox = async () => ({ response: 1 })
-  const DOC = await readFile('/home/byd/Documents/documents/docs-robot/ros2/ros2-moveit2/MoveItCpp.md', 'utf8')
+  const DOC = await readFile(process.env.PERF_DOC || 'D:/documents/docs-robot/ros2/ros2-moveit2/MoveItCpp.md', 'utf8')
   const ud = app.getPath('userData'); const vault = join(ud, 'vault'); const note = join(vault, 'MoveItCpp.md')
   await rm(vault, { recursive: true, force: true }); await mkdir(vault, { recursive: true }); await writeFile(note, DOC, 'utf8')
   await writeFile(join(ud, 'settings.json'), JSON.stringify({ skipVaultPicker: true, vaultPath: vault, vaults: [vault], lastFile: note, marketUrl: '', autoSave: false, autoSaveMode: 'off', explorer: false, theme: 'dark' }, null, 2), 'utf8')

@@ -52,6 +52,11 @@ let refreshVersion = 0
  * 快照里只含启用中的扩展,这里不再判断启用态 —— 渲染层拿到的已经是
  * 「这一秒能执行什么」的结论。
  */
+/** 是否存在可用的行首菜单条目(避免只为判空就 map 一份新数组) */
+export function hasLineMenuEntries(): boolean {
+  return (extensionStore.contribs?.lineMenu.length ?? 0) > 0
+}
+
 export function lineMenuEntries(): LineMenuEntry[] {
   const source = extensionStore.contribs?.lineMenu ?? []
   return source.map(item => ({

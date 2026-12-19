@@ -8,11 +8,26 @@ export interface TextStats {
 
 /** 字数统计:中文等表意文字按字符计数,拉丁/数字按词计数 */
 export function computeStats(text: string): TextStats {
-  const chars = Array.from(text).length
+  // 逐码点计数并数行号:不分配 Array.from / split 的整篇数组(长文档刷新统计时省内存与 GC)
+  let chars = 0
+  let lines = 1
+  for (let i = 0; i < text.length; i++) {
+    chars += 1
+    const code = text.charCodeAt(i)
+    if (code === 10) lines += 1
+    if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < text.length &&
+      text.charCodeAt(i + 1) >= 0xdc00 &&
+      text.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      i += 1
+    }
+  }
   let words = (text.match(/[A-Za-z0-9'’\-]+/g) ?? []).length
   words += (text.match(/\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/gu) ?? [])
     .length
-  const lines = text.length === 0 ? 1 : text.split('\n').length
   return { words, chars, lines }
 }
 
