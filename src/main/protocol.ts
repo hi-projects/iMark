@@ -51,6 +51,14 @@ function allowedRoots(): string[] {
  * 空页面把内容压得很小。
  */
 const IDRAW_PAGE_RE = /<rect\b[^>]*\bdata-idraw-page="1"[^>]*\/>\s*/i
+/**
+ * 旧版画布文件给边标签写死了 `stroke="#ffffff" stroke-width="4" paint-order="stroke"`
+ * 的白色遮挡描边;iDraw 自己靠 CSS 按主题换成画布底色,但笔记里是 `<img>` 直接渲染 SVG,
+ * 深色主题下白边会把文字描出一圈发亮加粗的效果。预览时剥掉这组描边属性(新文件也不再写),
+ * 让标签文字和画布里的实际观感一致。
+ */
+const IDRAW_EDGE_LABEL_TAG_RE = /<text\b[^>]*\bdata-idraw-edge-label="[^"]*"[^>]*>/g
+const IDRAW_LABEL_HALO_ATTR_RE = /\s(?:stroke|stroke-width|stroke-linejoin|paint-order)="[^"]*"/g
 const MAX_FIT_SVG_BYTES = 8 * 1024 * 1024
 /** 与 iDraw 的 CONTENT_MARGIN 一致:紧边界四周留出的空白 */
 const IDRAW_MARGIN = 40
@@ -100,7 +108,7 @@ function nodeFit(text: string): [number, number, number, number] | null {
   return [minX - IDRAW_MARGIN, minY - IDRAW_MARGIN, maxX - minX + IDRAW_MARGIN * 2, maxY - minY + IDRAW_MARGIN * 2]
 }
 
-function fitCanvasPreview(buf: Buffer): Buffer | null {
+export function fitCanvasPreview(buf: Buffer): Buffer | null {
   if (buf.byteLength > MAX_FIT_SVG_BYTES) return null
   const text = buf.toString('utf8')
   // 不是 iDraw 画布(没有这个标记)就原样返回
@@ -117,6 +125,9 @@ function fitCanvasPreview(buf: Buffer): Buffer | null {
   if (!box) return null
   const [x, y, w, h] = box
   let out = text.replace(IDRAW_PAGE_RE, '')
+  out = out.replace(IDRAW_EDGE_LABEL_TAG_RE, tag =>
+    tag.replace(IDRAW_LABEL_HALO_ATTR_RE, '')
+  )
   out = out.replace(/<svg\b[^>]*>/, tag => {
     const attrs: [string, string][] = [
       ['width', String(w)],

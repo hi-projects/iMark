@@ -45,7 +45,9 @@ import {
   ensureAssociationIcon,
   icoFromImages,
   ownDesktopEntry,
-  parseDesktopEntry
+  parseDesktopEntry,
+  parseRegQueryOutput,
+  regOutputEncodingLabel
 } from '../src/main/system'
 import { fileFromArgv, setPendingOpenFile } from '../src/main/openFile'
 
@@ -237,6 +239,25 @@ async function main(): Promise<void> {
     fakeReg({ [LATEST_SUB]: '  ', [LEGACY]: 'Applications\\MarkText.exe' })
   )
   check('新版键里是空值时不算数,继续兜底', emptyLatest === 'Applications\\MarkText.exe', String(emptyLatest))
+
+  // 本机中文 Windows 上实际踩到的乱码:reg.exe 输的是 OEM(GBK) 字节,不是 UTF-8;
+  // 且 HKCR\.md 默认值未设置时输出本地化占位符 `(数值未设置)`,不能当成默认程序。
+  const gbkLine = Buffer.from([
+    0x28, 0xc4, 0xac, 0xc8, 0xcf, 0x29, 0x20, 0x20, 0x20, 0x20, 0x52, 0x45, 0x47, 0x5f, 0x53, 0x5a,
+    0x20, 0x20, 0x20, 0x20, 0x28, 0xca, 0xfd, 0xd6, 0xb5, 0xce, 0xb4, 0xc9, 0xe8, 0xd6, 0xc3, 0x29
+  ])
+  const decodedLine = new TextDecoder(regOutputEncodingLabel(936)).decode(gbkLine)
+  check('936 → GBK:注册表输出按 OEM 代码页解码,不再乱码', decodedLine.includes('(默认)') && decodedLine.includes('(数值未设置)'), decodedLine)
+  check(
+    '默认值未设置的本地化占位符返回 null(不显示成「当前默认程序」)',
+    parseRegQueryOutput(decodedLine, null) === null,
+    String(parseRegQueryOutput(decodedLine, null))
+  )
+  check(
+    'reg query 解析能取出真正的默认值 / 命名值',
+    parseRegQueryOutput('    (默认)    REG_SZ    Markdown\r\n', null) === 'Markdown' &&
+      parseRegQueryOutput('    ProgId    REG_SZ    iMark.md\r\n', 'ProgId') === 'iMark.md'
+  )
 
   // ---------- A2. 图标生成 ----------
   console.log('\n[A2] 生成 .ico(DefaultIcon 不认 png;条目必须是 DIB,PNG 内嵌格式有些消费者不认)')
@@ -539,6 +560,15 @@ async function main(): Promise<void> {
   // 宿主桥改成一次性取用后,渲染层不再有 window.api;直接调主进程侧的实现
   // (IPC 处理器 SystemDefaultEditorStatus 调的就是它)
   const apiStatus = await defaultEditorStatus()
+  if (apiStatus.current !== null) {
+    check(
+      '当前默认程序是正常文字(不是解码损坏的替换字符 / 未设置占位符)',
+      !apiStatus.current.includes('\uFFFD') &&
+        !apiStatus.current.includes('\u0080') &&
+        !/^\(.*\)$/.test(apiStatus.current),
+      apiStatus.current
+    )
+  }
   // 断的是「平台契约」而不是某台机器的现状:Windows / Linux 上必须支持,
   // 其它平台必须老实说支持不了
   check(

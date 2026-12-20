@@ -1,0 +1,21 @@
+/* ---------- 全局主题化 tooltip(替代原生 title 提示) ---------- */
+
+.app-tooltip {
+  position: fixed;
+  z-index: 400;
+  box-sizing: border-box;
+  width: max-content;
+  /* 与设置面板的帮助浮层同一套观感,随主题令牌切换 */
+  padding: 6px 9px 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-editor);
+  color: var(--text-primary);
+  font-family: var(--font-editor);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  box-shadow: 0 6px 18px var(--shadow);
+  pointer-events: none;
+}

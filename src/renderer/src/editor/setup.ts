@@ -205,7 +205,10 @@ export function buildExtensions(
     EditorView.updateListener.of(update => {
       // 文档一变,大纲里的偏移量就重排了,点击留下的高亮钉子作废
       if (update.docChanged) clearOutlinePin()
-      if (update.viewportChanged || update.docChanged || update.selectionSet) {
+      // 光标/选区在视口内移动不改变视口顶部所在章节;纯文档输入也不改
+      // (大纲条目与位置由停手后的 refreshTabText 统一重算并刷新高亮,滚动由
+      // outlineFollower 逐帧结算)。这里只处理非编辑造成的视口范围变化。
+      if (update.viewportChanged && !update.docChanged) {
         // 推到下一帧再读布局:同步读会在事务中强制跑一遍整屏 measure(见 outline.ts)
         scheduleActiveOutline(update.view)
       }

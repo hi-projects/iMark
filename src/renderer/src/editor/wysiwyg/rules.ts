@@ -24,6 +24,7 @@ import { fitWidths, parseWidthsDirectiveLine } from '../../services/tableWidths'
 import { mathContentRange, mathSource } from '../math'
 import { currentMermaidTheme, type MermaidTheme } from '../../services/mermaid'
 import { resolveImageSrc } from '../../utils/text'
+import { imageSizeAttr } from '../imageSize'
 import {
   codeGroupAt,
   resolveGroupActive,
@@ -129,6 +130,26 @@ function addMark(ctx: RuleContext, from: number, to: number, cls: string): void 
   if (to > from) ctx.decos.push({ from, to, value: markDeco(cls) })
 }
 
+const styledMarkCache = new Map<string, Decoration>()
+
+/**
+ * 带行内样式的 mark 装饰(行内 HTML 的白名单属性,如 `<font color="red">`)。
+ * 按「类 + 样式串」缓存:同一篇文档里重复出现的标签不重复分配装饰对象。
+ */
+function styledMarkDeco(cls: string, style: string): Decoration {
+  const key = cls ? `${cls}\u0000${style}` : style
+  let d = styledMarkCache.get(key)
+  if (!d) {
+    if (styledMarkCache.size > 500) styledMarkCache.clear()
+    const spec: { class?: string; attributes?: Record<string, string> } = {}
+    if (cls) spec.class = cls
+    if (style) spec.attributes = { style }
+    d = Decoration.mark(spec)
+    styledMarkCache.set(key, d)
+  }
+  return d
+}
+
 const lineDecoCache = new Map<string, Decoration>()
 
 /** 按 class 缓存 LineDecoration:每次重建都会给每条可见行挂装饰,省下重复分配 */
@@ -152,7 +173,7 @@ const htmlBreakWidget = new HtmlBreakWidget()
 const hrWidget = new HrWidget()
 
 const codeCopyCache = new Map<string, CodeCopyWidget>()
-function codeCopyWidget(source: string): CodeCopyWidget {
+export function codeCopyWidget(source: string): CodeCopyWidget {
   let w = codeCopyCache.get(source)
   if (!w) {
     if (codeCopyCache.size > 200) codeCopyCache.clear()
@@ -522,8 +543,8 @@ function styleParagraphTrim(ctx: RuleContext, para: SyntaxNode): void {
   }
 }
 
-/** 整行只有一张图片(图片独占一行) —— 只有这种图片参与块间距 */
-const IMAGE_ONLY_LINE = /^\s*!\[[^\]]*\]\([^)]*\)\s*$/
+/** 整行只有一张图片(可带持久化尺寸属性 `{width=...}`) —— 只有这种图片参与块间距 */
+const IMAGE_ONLY_LINE = /^\s*!\[[^\]]*\]\([^)]*\)(?:[ \t]*\{[^{}\n]*\})?\s*$/
 
 function isImageOnlyLineText(text: string): boolean {
   return IMAGE_ONLY_LINE.test(text)
@@ -1017,6 +1038,26 @@ function readCodeSource(doc: Text, code: SyntaxNode): string {
   return content
 }
 
+/*
+ * 代码块源码按 (文档 Text, 代码块范围) 缓存:选区/滚动重建时同一份文档的
+ * 代码正文不变,不必每次重新遍历 CodeText 子节点拼接字符串。
+ */
+const codeSourceCache = new WeakMap<Text, Map<string, string>>()
+export function cachedCodeSource(doc: Text, code: SyntaxNode): string {
+  let map = codeSourceCache.get(doc)
+  if (!map) {
+    map = new Map()
+    codeSourceCache.set(doc, map)
+  }
+  const key = `${code.from}:${code.to}`
+  let hit = map.get(key)
+  if (hit === undefined) {
+    hit = readCodeSource(doc, code)
+    map.set(key, hit)
+  }
+  return hit
+}
+
 /**
  * 代码块右上角的复制按钮。
  *
@@ -1026,7 +1067,7 @@ function readCodeSource(doc: Text, code: SyntaxNode): string {
  */
 function addCodeCopy(ctx: RuleContext, code: SyntaxNode, at?: number): void {
   // CodeText 不含闭合围栏前的那一个换行,所以这里连末尾空行都不用剥 —— 原样复制
-  const source = readCodeSource(ctx.doc, code)
+  const source = cachedCodeSource(ctx.doc, code)
   const pos = at ?? ctx.doc.lineAt(code.from).from
   ctx.decos.push({
     from: pos,
@@ -1116,7 +1157,7 @@ function styleGroupMember(ctx: RuleContext, member: CodeMember): void {
   }
 
   // 只有正文行才挂复制按钮;空文件(围栏之间没有内容)挂上去只会复制空白
-  if (lastLine > firstLine && readCodeSource(doc, code).trim()) {
+  if (lastLine > firstLine && cachedCodeSource(doc, code).trim()) {
     addCodeCopy(ctx, code, doc.line(firstLine + 1).from)
   }
 }
@@ -1328,7 +1369,8 @@ const HTML_TAG_CLASS: Record<string, string> = {
   sup: 'cm-md-html-sup',
   kbd: 'cm-md-html-kbd',
   code: 'cm-md-inlinecode',
-  span: ''
+  span: '',
+  font: ''
 }
 
 /**
@@ -1378,8 +1420,15 @@ function styleInlineHtmlTag(tag: SyntaxNode, ctx: RuleContext): void {
     hide(ctx, tag.from, tag.to)
     hide(ctx, close.from, close.to)
   }
-  const cls = HTML_TAG_CLASS[parsed.name]
-  if (cls) addMark(ctx, tag.to, close.from, cls)
+  const cls = HTML_TAG_CLASS[parsed.name] ?? ''
+  const style = parsed.style
+  if ((cls || style) && close.from > tag.to) {
+    ctx.decos.push({
+      from: tag.to,
+      to: close.from,
+      value: style ? styledMarkDeco(cls, style) : markDeco(cls)
+    })
+  }
 }
 
 /**
@@ -1596,7 +1645,7 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
          */
         const firstLineVisible = firstLine.from >= ctx.visibleFrom && firstLine.to <= ctx.visibleTo
         if (firstLineVisible && !showsSourceLines(ctx, node.from, node.to)) {
-          const widget = mermaidWidget(readCodeSource(ctx.doc, code), currentMermaidTheme())
+          const widget = mermaidWidget(cachedCodeSource(ctx.doc, code), currentMermaidTheme())
           // 宿主行行高归零(见 CSS):图表块的高度完全交给 widget,别让一行
           // 正文的行距在边界上凭空多出上下各一截
           addLine(ctx, firstLine.from, 'cm-md-mermaid-host')
@@ -1827,15 +1876,22 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
 
     // ----- 图片 -----
     case 'Image': {
-      if (!showsSource(ctx, node.from, node.to)) {
-        const text = ctx.doc.sliceString(node.from, node.to)
-        // 目标可以写成 `<带 空格/括号的路径>`,CommonMark 允许;第二种写法是裸路径
-        const m = /^!\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|([^)\s]+))[^)]*\)/.exec(text)
-        if (m) {
-          const src = resolveImageSrc(m[2] ?? m[3], ctx.docDir)
-          hideWithWidget(ctx, node.from, node.to, new ImageWidget(src, m[1]))
-          return false
-        }
+      const text = ctx.doc.sliceString(node.from, node.to)
+      // 目标可以写成 `<带 空格/括号的路径>`,CommonMark 允许;第二种写法是裸路径
+      const m = /^!\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|([^)\s]+))[^)]*\)/.exec(text)
+      if (!m) return
+      // 紧跟图片的 `{width=600}` 是持久化显示尺寸,渲染态跟图片一起藏进 widget
+      const sizeAttr = imageSizeAttr(ctx.doc, node.to)
+      const sourceEnd = sizeAttr ? sizeAttr.to : node.to
+      if (!showsSource(ctx, node.from, sourceEnd)) {
+        const src = resolveImageSrc(m[2] ?? m[3], ctx.docDir)
+        hideWithWidget(
+          ctx,
+          node.from,
+          sourceEnd,
+          new ImageWidget(src, m[1], node.from, node.to, sizeAttr?.width ?? null)
+        )
+        return false
       }
       return // 裸态编辑
     }

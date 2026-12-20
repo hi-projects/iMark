@@ -5,6 +5,12 @@
  * token、位置与尺寸。HTML 不存 —— 它由扩展在 `deserializeWebviewPanel` 里重新生成，
  * 存一份 HTML 既会让磁盘膨胀，也会让「上次的页面」绕过扩展的当前逻辑。
  *
+ * **按实例槽位分文件**：主实例（槽位 1）用 `webviews.json`，多开出来的第二个
+ * 实例用 `webviews-2.json`…… 所有实例共享同一个数据根，若共用一份文件，
+ * 已经开着画布的第一个窗口写进去的面板会被刚启动的第二个窗口当成自己上次
+ * 的会话恢复（第二个 iMark 一启动就停在 aa.svg 画布页）；反过来两个窗口也
+ * 会互相覆盖对方的持久化记录。
+ *
  * 与 globalState 一样是防抖写盘：面板拖动尺寸会连续触发 setPresentation，
  * 每次拖一像素写一次文件没有意义。启动时一次性读入，恢复完成后由 service 合并
  * 未恢复的记录继续写回。
@@ -17,6 +23,7 @@ import type {
   WebviewPresentationDto
 } from '@shared/extensionProtocol'
 import { writeFileAtomic } from '../files'
+import { instanceSlotNumber } from '../dataDir'
 import { extensionDataRoot, isValidExtensionId } from './paths'
 
 export interface PersistedWebviewPanel {
@@ -56,7 +63,8 @@ const ANCHORS = new Set<WebviewAnchorDto>([
 const TOKEN_RE = /^[a-f0-9]{32,64}$/i
 
 function panelFile(): string {
-  return join(extensionDataRoot(), 'webviews.json')
+  const slot = instanceSlotNumber()
+  return join(extensionDataRoot(), slot > 1 ? `webviews-${slot}.json` : 'webviews.json')
 }
 
 function num(value: unknown, fallback: number): number {

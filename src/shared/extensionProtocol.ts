@@ -390,6 +390,9 @@ export type HostRequestMessage =
         description?: string
         detail?: string
         picked?: boolean
+        icon?: string
+        preview?: string
+        tone?: 'accent' | 'warn' | 'muted'
       }[]
       options: {
         title?: string
@@ -398,6 +401,21 @@ export type HostRequestMessage =
         ignoreFocusOut?: boolean
         matchOnDescription?: boolean
         matchOnDetail?: boolean
+        presentation?: 'list' | 'choice' | 'gallery'
+      }
+    }
+  | {
+      kind: 'openDialog.show'
+      requestId: string
+      extensionId: string
+      options: {
+        title?: string
+        defaultPath?: string
+        openLabel?: string
+        canSelectFiles?: boolean
+        canSelectFolders?: boolean
+        canSelectMany?: boolean
+        filters?: { name: string; extensions: string[] }[]
       }
     }
   | {
@@ -526,6 +544,12 @@ export type HostRequestMessage =
       onlyUnopened: boolean
     }
   | {
+      kind: 'fs.trash'
+      requestId: string
+      extensionId: string
+      /** 要移到系统回收站的绝对路径 */
+      path: string
+    }  | {
       kind: 'markdown.render'
       requestId: string
       extensionId: string
@@ -899,6 +923,9 @@ export interface UiQuickPickItemDto {
   description?: string
   detail?: string
   picked?: boolean
+  icon?: string
+  preview?: string
+  tone?: 'accent' | 'warn' | 'muted'
 }
 
 export interface UiQuickPickRequestDto {
@@ -908,6 +935,7 @@ export interface UiQuickPickRequestDto {
   ignoreFocusOut?: boolean
   matchOnDescription?: boolean
   matchOnDetail?: boolean
+  presentation?: 'list' | 'choice' | 'gallery'
   items: UiQuickPickItemDto[]
 }
 
@@ -1053,4 +1081,8 @@ export type MainToRendererMessage =
       validationId: string
       /** 校验错误；null 表示通过（校验本身失败也按通过处理） */
       error: string | null
+    }
+  | {
+      /** 扩展的后续操作/系统对话框结束：关闭仍留在屏幕上的已选卡片弹窗 */
+      type: 'ui.dismiss'
     }

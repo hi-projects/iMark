@@ -44,6 +44,9 @@ export interface ExtensionUiPickItem {
   description?: string
   detail?: string
   picked?: boolean
+  icon?: string
+  preview?: string
+  tone?: 'accent' | 'warn' | 'muted'
 }
 
 export interface ExtensionUiPickRequest {
@@ -52,6 +55,7 @@ export interface ExtensionUiPickRequest {
   title: string
   placeHolder?: string
   canPickMany: boolean
+  presentation: 'list' | 'choice' | 'gallery'
   items: ExtensionUiPickItem[]
 }
 
@@ -60,7 +64,14 @@ export type ExtensionUiRequest =
   | ExtensionUiInputRequest
   | ExtensionUiPickRequest
 
-export const extensionUiStore = reactive<{ queue: ExtensionUiRequest[] }>({ queue: [] })
+export const extensionUiStore = reactive<{
+  queue: ExtensionUiRequest[]
+  /**
+   * 卡片式选择点选后先留在原处：扩展随后弹出的系统文件框/输入框期间，
+   * 这张框不能消失；等主进程通知 `ui.dismiss` 或下一个界面请求到来再移除。
+   */
+  kept: ExtensionUiPickRequest | null
+}>({ queue: [], kept: null })
 
 interface PendingInputValidation {
   resolve(error: string | null): void
@@ -134,6 +145,23 @@ export function resolveExtensionUi(value: string | string[] | null): void {
   respond(request.id, value)
 }
 
+/**
+ * 卡片式二选一：点选后把结果立刻回给扩展，但窗口先留在屏幕上，
+ * 等扩展的下一步（系统文件选择框 / 输入框）结束再关闭。
+ */
+export function pickChoiceExtensionUi(value: string): void {
+  const request = extensionUiStore.queue[0]
+  if (!request || request.kind !== 'pick' || request.presentation !== 'choice') return
+  extensionUiStore.queue.shift()
+  extensionUiStore.kept = request
+  respond(request.id, value)
+}
+
+function pushModalRequest(request: ExtensionUiRequest): void {
+  extensionUiStore.kept = null
+  extensionUiStore.queue.push(request)
+}
+
 function noticeLevel(level: 'info' | 'warning' | 'error'): 'info' | 'warn' | 'error' {
   return level === 'warning' ? 'warn' : level
 }
@@ -153,7 +181,7 @@ export function handleExtensionUiMessage(message: MainToRendererMessage): boolea
         respond(message.requestId, null)
         return true
       }
-      extensionUiStore.queue.push({
+      pushModalRequest({
         id: message.requestId,
         kind: 'message',
         title,
@@ -165,7 +193,7 @@ export function handleExtensionUiMessage(message: MainToRendererMessage): boolea
       return true
     }
     case 'ui.showInputBox': {
-      extensionUiStore.queue.push({
+      pushModalRequest({
         id: message.requestId,
         kind: 'input',
         title: message.options.title || titleFor(message.extensionId),
@@ -181,7 +209,7 @@ export function handleExtensionUiMessage(message: MainToRendererMessage): boolea
       return true
     }
     case 'ui.showQuickPick': {
-      extensionUiStore.queue.push({
+      pushModalRequest({
         id: message.requestId,
         kind: 'pick',
         title: message.options.title || titleFor(message.extensionId),
@@ -189,17 +217,29 @@ export function handleExtensionUiMessage(message: MainToRendererMessage): boolea
           ? { placeHolder: message.options.placeHolder }
           : {}),
         canPickMany: message.options.canPickMany === true,
+        presentation:
+          message.options.presentation === 'choice'
+            ? 'choice'
+            : message.options.presentation === 'gallery'
+              ? 'gallery'
+              : 'list',
         items: message.options.items.map(item => ({
           label: item.label,
           ...(item.description !== undefined ? { description: item.description } : {}),
           ...(item.detail !== undefined ? { detail: item.detail } : {}),
-          ...(item.picked !== undefined ? { picked: item.picked } : {})
+          ...(item.picked !== undefined ? { picked: item.picked } : {}),
+          ...(item.icon !== undefined ? { icon: item.icon } : {}),
+          ...(item.preview !== undefined ? { preview: item.preview } : {}),
+          ...(item.tone !== undefined ? { tone: item.tone } : {})
         }))
       })
       return true
     }
     case 'ui.validateInputResult':
       settleInputValidation(message.validationId, message.error)
+      return true
+    case 'ui.dismiss':
+      extensionUiStore.kept = null
       return true
     default:
       return false

@@ -3,13 +3,15 @@ import type { SyntaxNode, Tree } from '@lezer/common'
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { Transaction, type ChangeSet, type EditorState, type Line, type Range, type Text } from '@codemirror/state'
 import { getPendingFence } from '../pendingFence'
-import { mathNumbering } from '../mathNumbering'
-import { autoTitleChanges, caretGroupRange, codeTabsField } from './codeTabs'
+import { mapMathNumberingCache, mathNumbering } from '../mathNumbering'
+import { mathContentRange } from '../math'
+import { autoTitleChanges, caretGroupRange, codeGroupAt, codeTabsField } from './codeTabs'
 import { getEmptyParagraphs } from '../emptyParagraph'
 import { clearImeComposition, isImeComposing, onStaleComposition } from '../ime'
-import { applyRule, blockKindOf, collapseBlankRuns, lineDeco, type LinkInfo, type RuleContext } from './rules'
+import { applyRule, blockKindOf, cachedCodeSource, codeCopyWidget, collapseBlankRuns, lineDeco, type LinkInfo, type RuleContext } from './rules'
 import {
   CheckboxWidget,
+  CodeCopyWidget,
   TableWidget,
   canShiftTablePositions,
   shiftTablePositions,
@@ -23,6 +25,7 @@ import {
   findConflictBlocks,
   type ConflictBlock
 } from '../conflict'
+import { imageSizeAttr } from '../imageSize'
 import { appStore, getDocDir } from '../../stores/app'
 import { api } from '../../services/api'
 
@@ -76,6 +79,35 @@ function inlineMathAt(state: EditorState, pos: number): boolean {
     }
   }
   return false
+}
+
+/**
+ * pos 是否正在显示源码态的图片语法里。
+ *
+ * 只看 DOM 里有没有 `.cm-md-image`:渲染态是原子 widget,拖选应保持整块渲染;
+ * 源码态显示的是原始 Markdown 文本,从图片语法 / 图片名上按下拖动时要留在源码态,
+ * 否则第一次选区更新会把 pinRendered 置真,图片在拖动途中翻回渲染,文字选不中。
+ */
+function imageSourceAt(view: EditorView, state: EditorState, pos: number): boolean {
+  const lineEl = domLineAt(view, pos)
+  if (!lineEl || lineEl.querySelector('.cm-md-image')) return false
+  const line = state.doc.lineAt(Math.min(Math.max(pos, 0), state.doc.length))
+  let hit = false
+  syntaxTree(state).iterate({
+    from: line.from,
+    to: line.to,
+    enter(node) {
+      if (node.name !== 'Image') return
+      const sizeAttr = imageSizeAttr(state.doc, node.to)
+      const end = sizeAttr ? sizeAttr.to : node.to
+      if (pos >= node.from && pos <= end) {
+        hit = true
+        return false
+      }
+      return undefined
+    }
+  })
+  return hit
 }
 
 
@@ -546,8 +578,12 @@ export class WysiwygPlugin {
    * 在按下左键时重置,松手后的最后一次修正完成后再清掉。
    */
   private pointerStartedInSource = false
+  /** 从图片语法末尾的尾随空格按下时,自己接管拖选(CM 默认会把落点映射到空格后) */
+  private trailingDragCleanup: (() => void) | null = null
   /** 指针选区正在排队修正(避免每个 mousemove 都叠加一次) */
   private snapScheduled = false
+  /** 拖选过程中合并到下一帧的 Wysiwyg 重建 */
+  private pointerRebuildFrame = 0
   private onWindowMouseUp = (): void => this.endPointerDown()
   /** 取消 ime.ts 的僵死组合通知(见构造函数) */
   private readonly offStaleComposition: () => void
@@ -582,6 +618,12 @@ export class WysiwygPlugin {
   private persistedEmpty: number[] | null = null
   /** 上一次更新时视口可见范围对应的行号(用于判断只是偏移平移还是真的换了可见区) */
   private lastVisibleLines = ''
+  /** 当前这次 canRemapPlainEdit 判定是否落在围栏代码块正文里(用于刷新复制按钮源码) */
+  private plainEditInCode = false
+  /** 改动附近有符号/插入符号时需要用完整 remap 重算符号留白 */
+  private plainEditNeedsSymbols = false
+  /** 当前可见装饰里是否有依赖绝对位置的 widget(表格 / 复选框),无则快速路径免扫描 */
+  private hasPositionedWidget = false
   /**
    * 公式切态(渲染块 ↔ 源码)前钉住的那一行,重绘后把滚动条校正回来。
    * 见 captureMathScrollAnchor / restoreMathScrollAnchor。
@@ -624,6 +666,11 @@ export class WysiwygPlugin {
   }
 
   destroy(): void {
+    this.stopTrailingImageDrag()
+    if (this.pointerRebuildFrame) {
+      cancelAnimationFrame(this.pointerRebuildFrame)
+      this.pointerRebuildFrame = 0
+    }
     this.themeObserver?.disconnect()
     this.themeObserver = null
     this.offStaleComposition()
@@ -633,8 +680,64 @@ export class WysiwygPlugin {
   }
 
   beginPointerDown(): void {
+    this.stopTrailingImageDrag()
     this.pointerDown = true
     this.pointerStartedInSource = false
+  }
+
+  stopTrailingImageDrag(): void {
+    const cleanup = this.trailingDragCleanup
+    this.trailingDragCleanup = null
+    cleanup?.()
+  }
+
+  /**
+   * 从图片语法末尾的尾随空格按下时,起点固定在括号后面(anchor),随后根据鼠标
+   * 位置更新 head。不能交给 CodeMirror 默认拖选:它会把按下点映射到图片节点
+   * 之后,选区不再贴住 Image,拖一下就翻回渲染态甚至拖不动。
+   */
+  startTrailingImageDrag(view: EditorView, anchor: number): void {
+    this.stopTrailingImageDrag()
+    const update = (event: MouseEvent): void => {
+      if (event.type === 'mousemove' && (event.buttons & 1) === 0) return
+      const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
+      if (pos == null) return
+      let head = pos
+      // 同行括号后的空白仍收回到路径末尾,避免选区端点落进不可见的尾随空格
+      const line = view.state.doc.lineAt(anchor)
+      if (
+        pos > anchor &&
+        pos <= line.to &&
+        /^\s*$/.test(view.state.doc.sliceString(anchor, line.to))
+      ) {
+        head = anchor
+      }
+      const main = view.state.selection.main
+      if (main.anchor === anchor && main.head === head) return
+      view.dispatch({
+        selection: { anchor, head },
+        userEvent: 'select.pointer',
+        scrollIntoView: true
+      })
+    }
+    const onMove = (event: MouseEvent): void => update(event)
+    let cleanup: () => void = () => undefined
+    const onBlur = (): void => cleanup()
+    const onUp = (event: MouseEvent): void => {
+      update(event)
+      cleanup()
+      view.focus()
+    }
+    cleanup = (): void => {
+      document.removeEventListener('mousemove', onMove, true)
+      document.removeEventListener('mouseup', onUp, true)
+      window.removeEventListener('blur', onBlur)
+      if (this.trailingDragCleanup === cleanup) this.trailingDragCleanup = null
+    }
+    document.addEventListener('mousemove', onMove, true)
+    document.addEventListener('mouseup', onUp, true)
+    window.addEventListener('blur', onBlur)
+    this.trailingDragCleanup = cleanup
   }
 
   /** 松开左键(可能在编辑器外):按最终选区修正一次,再重算装饰 */
@@ -644,6 +747,10 @@ export class WysiwygPlugin {
       return
     }
     this.pointerDown = false
+    if (this.pointerRebuildFrame) {
+      cancelAnimationFrame(this.pointerRebuildFrame)
+      this.pointerRebuildFrame = 0
+    }
     // 等 MouseSelection.up 把最终选区写完再处理;只靠 update 有时会漏掉这一帧
     window.setTimeout(() => {
       this.pendingRetry = true
@@ -709,12 +816,13 @@ export class WysiwygPlugin {
     state: EditorState,
     range: { from: number; to: number }
   ): { from: number; to: number } | null {
-    const text = state.doc.toString()
+    const doc = state.doc
     const boundary = (pos: number, side: 'from' | 'to'): number => {
       let start = pos
       let end = pos
-      while (start > 0 && text[start - 1] === '\n') start--
-      while (end < text.length && text[end] === '\n') end++
+      // 只检查端点附近连续的换行,避免拖选时每个 mousemove 都 toString() 整篇文档
+      while (start > 0 && doc.sliceString(start - 1, start) === '\n') start--
+      while (end < doc.length && doc.sliceString(end, end + 1) === '\n') end++
       /*
        * 只吸恰好两条换行构成的分隔(\n\n)。更长的换行串里夹着空段落 /
        * 多条空行:端点停在其中的某条空行上是用户的真实光标位置,吸到
@@ -837,36 +945,39 @@ export class WysiwygPlugin {
     range: { from: number; to: number; anchor: number; head: number }
   ): { anchor: number; head: number } | null {
     const doc = this.view.state.doc
-    const text = doc.sliceString(range.from, range.to)
+    const isSpace = (pos: number): boolean => /\s/.test(doc.sliceString(pos, pos + 1))
+    const isBreak = (pos: number): boolean => doc.sliceString(pos, pos + 1) === '\n'
     let start = range.from
     let end = range.to
-    if (!/\S/.test(text)) {
+    // 只从选区两端向里看空白,不整段 sliceString 选中内容(拖选时每帧都会调用)
+    let leadEnd = start
+    while (leadEnd < end && isSpace(leadEnd)) leadEnd++
+    if (leadEnd >= end) {
       /*
        * 纯空白选区(例如行尾的连续空格 / 缩进里的一段空格):不要整段裁掉,
        * 否则松开鼠标时用户看到的选区就没了。只去掉首尾的换行符(段间换行与
        * 被收紧的结构空行),内容行里的空格选区保留;只有换行、没有任何空格
        * 的选区交给后面的相邻正文吸附。
        */
-      if (!/[^\n]/.test(text)) return null
-      const isBreak = (pos: number): boolean => doc.sliceString(pos, pos + 1) === '\n'
+      if (!/[^\n]/.test(doc.sliceString(start, end))) return null
       while (start < end && isBreak(start)) start++
       while (end > start && isBreak(end - 1)) end--
       if (start >= end) return null
       if (start === range.from && end === range.to) return null
     } else {
-      const isSpace = (pos: number): boolean => /\s/.test(doc.sliceString(pos, pos + 1))
       // 开头:只有以换行起手才裁掉换行 + 后续缩进;行内的空格保留
-      let leadEnd = start
-      while (leadEnd < end && isSpace(leadEnd)) leadEnd++
-      if (leadEnd > start && doc.sliceString(start, start + 1) === '\n') start = leadEnd
+      if (leadEnd > start && isBreak(start)) start = leadEnd
       // 结尾:找到尾部空白段;其中有换行时裁掉从第一个换行开始的部分,
       // 保留换行前面已经选中的行尾空格
       let trailStart = end
       while (trailStart > start && isSpace(trailStart - 1)) trailStart--
       if (trailStart < end) {
-        const trail = doc.sliceString(trailStart, end)
-        const nl = trail.indexOf('\n')
-        if (nl >= 0) end = trailStart + nl
+        for (let pos = trailStart; pos < end; pos++) {
+          if (isBreak(pos)) {
+            end = pos
+            break
+          }
+        }
       }
       if (start === range.from && end === range.to) return null
     }
@@ -1143,6 +1254,26 @@ export class WysiwygPlugin {
   }
 
   /**
+   * 按住左键拖动时,把因选区变化触发的显隐重建合并到下一帧。
+   * 高回报鼠标一帧可能派发多个 mousemove;选区位置本身由 CM / 选区图层
+   * 立即更新,装饰(行内源码显隐等)晚一帧生效即可。松手时 endPointerDown
+   * 会取消此帧并同步按最终选区重建一次。
+   */
+  private schedulePointerRebuild(): void {
+    if (this.pointerRebuildFrame) return
+    this.pointerRebuildFrame = requestAnimationFrame(() => {
+      this.pointerRebuildFrame = 0
+      if (!this.view.dom.isConnected) return
+      this.pendingRetry = true
+      try {
+        this.view.dispatch({})
+      } catch {
+        /* 视图已销毁 */
+      }
+    })
+  }
+
+  /**
    * 记住「这次非空选区是不是鼠标拖出来的」。
    *
    * CodeMirror 给鼠标选区的 userEvent 是 select.pointer;键盘 / 命令选区是 select。
@@ -1187,7 +1318,8 @@ export class WysiwygPlugin {
       if (
         /\bcm-md-math-src-line\b/.test(cls) ||
         /\bcm-md-code\b/.test(cls) ||
-        inlineMathAt(update.state, anchor)
+        inlineMathAt(update.state, anchor) ||
+        imageSourceAt(this.view, update.state, anchor)
       ) {
         this.pointerStartedInSource = true
       }
@@ -1232,7 +1364,8 @@ export class WysiwygPlugin {
     'URL',
     'HTMLTag',
     'HTMLBlock',
-    'Escape'
+    'Escape',
+    'TaskMarker'
   ])
 
   /**
@@ -1319,7 +1452,14 @@ export class WysiwygPlugin {
   ): boolean {
     const names = this.sensitiveNodesTouching(state, pos)
     if (!names || names.length === 0) return false
-    const allowed = new Set(['InlineCode', 'Emphasis', 'StrongEmphasis', 'Strikethrough'])
+    const allowed = new Set([
+      'InlineCode',
+      'Emphasis',
+      'StrongEmphasis',
+      'Strikethrough',
+      'InlineMath',
+      'DisplayMath'
+    ])
     if (!names.every(name => allowed.has(name))) return false
     // 改动紧邻定界符(_ * ~)时,强调的分词/边界规则可能改变,交给完整重建
     const near: string[] = []
@@ -1360,9 +1500,74 @@ export class WysiwygPlugin {
         ) {
           return false
         }
+      } else if (node.name === 'InlineMath' || node.name === 'DisplayMath') {
+        // 行内公式源码态:只在 MathContent 内部改字,不碰 $ 定界符 / 命令结构边界;
+        // 跨行公式交给完整重建
+        if (
+          state.doc.lineAt(node.from).number !== state.doc.lineAt(node.to).number
+        ) {
+          return false
+        }
+        const content = mathContentRange(node)
+        if (!content || editFrom <= content.from || editTo >= content.to) return false
       }
     }
     return true
+  }
+
+  /**
+   * 行所在的围栏代码块节点(光标行不能是开 / 闭围栏行);不在代码块里返回 null。
+   */
+  private fenceCodeAt(state: EditorState, pos: number): SyntaxNode | null {
+    if (getPendingFence(state) !== null) return null
+    const line = state.doc.lineAt(Math.min(Math.max(pos, 0), state.doc.length))
+    if (!/\S/.test(line.text)) return null
+    if (!syntaxTreeAvailable(state, line.to)) return null
+    const tree = syntaxTree(state)
+    const offset = Math.max(0, line.text.search(/\S/))
+    let node: SyntaxNode | null = tree.resolveInner(line.from + offset, 1)
+    while (node && node.name !== 'FencedCode') node = node.parent
+    if (!node) return null
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      if (child.name === 'CodeMark' && state.doc.lineAt(child.from).number === line.number) {
+        return null
+      }
+    }
+    if (!syntaxTreeAvailable(state, node.to)) return null
+    return node
+  }
+
+  private codeBlockEditAllowed(
+    state: EditorState,
+    pos: number,
+    editFrom: number,
+    editTo: number
+  ): boolean {
+    const node = this.fenceCodeAt(state, pos)
+    if (!node) return false
+    const line = state.doc.lineAt(pos)
+    return editFrom >= line.from && editTo <= line.to
+  }
+
+  /**
+   * 编辑代码块正文后,刷新可见区里 CodeCopyWidget 的源码副本。
+   * 返回 null 表示语法树尚未覆盖到某个代码块末尾,放弃快速路径交给完整重建。
+   */
+  private refreshedCodeCopies(update: ViewUpdate): Map<number, WidgetType> | null {
+    const state = update.state
+    const tree = syntaxTree(state)
+    const out = new Map<number, WidgetType>()
+    for (let iter = this.decorations.iter(); iter.value; iter.next()) {
+      const widget = iter.value.spec.widget
+      if (!(widget instanceof CodeCopyWidget)) continue
+      const newPos = update.changes.mapPos(iter.from, iter.value.startSide)
+      let node: SyntaxNode | null = tree.resolveInner(newPos, 1)
+      while (node && node.name !== 'FencedCode' && node.name !== 'CodeBlock') node = node.parent
+      if (!node || !syntaxTreeAvailable(state, node.to)) return null
+      const source = cachedCodeSource(state.doc, node)
+      if (source !== widget.code) out.set(iter.from, codeCopyWidget(source))
+    }
+    return out
   }
 
   /**
@@ -1375,7 +1580,17 @@ export class WysiwygPlugin {
     if (!/\S/.test(line.text)) return null
     if (!syntaxTreeAvailable(state, line.to)) return null
     const top = this.topBlockNameAt(state, line.from)
-    if (top !== 'Paragraph' && top !== 'BulletList' && top !== 'OrderedList') return null
+    // 标题 / 引用也允许纯光标移动跳过:它们按「光标所在行」显隐(行级规则),
+    // 在同一行内移动不改变;跨行/跨块时节点范围不同,键会不相等而回落重建。
+    if (
+      top !== 'Paragraph' &&
+      top !== 'BulletList' &&
+      top !== 'OrderedList' &&
+      top !== 'Blockquote' &&
+      !(top && top.startsWith('ATXHeading'))
+    ) {
+      return null
+    }
     const tree = syntaxTree(state)
     const keys: string[] = []
     let unsafe = false
@@ -1408,8 +1623,6 @@ export class WysiwygPlugin {
     return unsafe ? null : keys.join('|')
   }
 
-  /** 普通输入字符:字母 / 汉字 / 空格(不含 Markdown 标记与符号留白涉及的字符) */
-  private static readonly PLAIN_TYPED = /^[A-Za-z\u4e00-\u9fff ]*$/
   /**
    * 裸列表标记形状(含 `-`):这类行补空格 / 加减字符会改变 ListMark 是否渲染,
    * 不能走只平移装饰的快速路径(见 rules.ts 的 stylePendingListMarker / ListMark)。
@@ -1420,14 +1633,14 @@ export class WysiwygPlugin {
    * 能不能把这次纯文本增删当作「只平移已有装饰」快速处理(remap),
    * 不跑整套规则重建。
    *
-   * 条件刻意收得很紧:单行、单区间、增删的都是普通字母/汉字/空格、改动
-   * 附近没有符号(不会新建/删除符号留白)、增删前后光标都没碰到行内显隐
-   * 节点(行内代码/公式/链接/粗体/转义/HTML 标签等)、该行仍是普通段落或
-   * 列表行,而且可见区里没有依赖绝对文档位置的 widget(表格 / 复选框的位置
-   * 写在 widget 内部,不重建会写错落点)。命中时装饰只有位置平移,remap 就能
-   * 得出与重建一致的结果。
+   * 条件:单行、单区间、增删不跨行;增删前后光标都没碰到(或仍留在同一个)
+   * 行内显隐节点、该行仍是同一类普通段落 / 列表 / 围栏代码正文行;改动附近
+   * 有符号时仍可走快速路径,但改用完整 remap 重算符号留白与隔离点;可见区里
+   * 依赖绝对文档位置的 widget(表格 / 复选框)会同步平移内部位置。
    */
   private canRemapPlainEdit(update: ViewUpdate, sameVisibleLines: boolean): boolean {
+    this.plainEditInCode = false
+    this.plainEditNeedsSymbols = false
     if (!update.docChanged || !sameVisibleLines || this.pendingRetry) return false
     if (this.composing || this.view.composing) return false
     if (this.conflictBlocks.length > 0) return false
@@ -1458,49 +1671,60 @@ export class WysiwygPlugin {
       }
       const oldText = oldDoc.sliceString(fromA, toA)
       const newText = newDoc.sliceString(fromB, toB)
-      // 显式排除换行:JS 的 `$` 会匹配末尾换行,别让单个 \n 混过 PLAIN_TYPED
-      if (
-        /[\r\n]/.test(oldText) ||
-        /[\r\n]/.test(newText) ||
-        !WysiwygPlugin.PLAIN_TYPED.test(oldText) ||
-        !WysiwygPlugin.PLAIN_TYPED.test(newText)
-      ) {
+      // 不处理换行增删(块结构/行号已由上面的行号检查覆盖,这里再显式兜底)
+      if (/[\r\n]/.test(oldText) || /[\r\n]/.test(newText)) {
         ok = false
         return
       }
-      // 改动区间以及紧邻的左右字符里不能出现符号:否则符号留白 / 隔离点会变
-      const near = [
-        fromA > oldLine.from ? oldDoc.sliceString(fromA - 1, fromA) : '',
-        toA < oldLine.to ? oldDoc.sliceString(toA, toA + 1) : '',
-        fromB > newLine.from ? newDoc.sliceString(fromB - 1, fromB) : '',
-        toB < newLine.to ? newDoc.sliceString(toB, toB + 1) : '',
-        oldText,
-        newText
-      ]
-      for (const ch of near) {
-        if (ch && SPACE_SYMBOL.test(ch)) {
+      const inCode =
+        this.codeBlockEditAllowed(update.startState, before.main.head, fromA, toA) &&
+        this.codeBlockEditAllowed(update.state, after.main.head, fromB, toB)
+      if (inCode) {
+        this.plainEditInCode = true
+      } else {
+        // 改动区间以及紧邻的左右字符里不能出现符号:否则符号留白 / 隔离点会变
+        // (代码块里的符号不参与留白,由 inNoAutospaceContext 排除)
+        const near = [
+          fromA > oldLine.from ? oldDoc.sliceString(fromA - 1, fromA) : '',
+          toA < oldLine.to ? oldDoc.sliceString(toA, toA + 1) : '',
+          fromB > newLine.from ? newDoc.sliceString(fromB - 1, fromB) : '',
+          toB < newLine.to ? newDoc.sliceString(toB, toB + 1) : '',
+          oldText,
+          newText
+        ]
+        for (const ch of near) {
+          if (ch && SPACE_SYMBOL.test(ch)) {
+            this.plainEditNeedsSymbols = true
+            break
+          }
+        }
+        if (
+          WysiwygPlugin.PENDING_LIST_LINE.test(oldLine.text) ||
+          WysiwygPlugin.PENDING_LIST_LINE.test(newLine.text) ||
+          !(
+            this.cursorClearOfSelectionNodes(update.startState, before.main.head) ||
+            this.sourceFormattingEditAllowed(update.startState, before.main.head, fromA, toA)
+          ) ||
+          !(
+            this.cursorClearOfSelectionNodes(update.state, after.main.head) ||
+            this.sourceFormattingEditAllowed(update.state, after.main.head, fromB, toB)
+          )
+        ) {
           ok = false
           return
         }
-      }
-      if (
-        WysiwygPlugin.PENDING_LIST_LINE.test(oldLine.text) ||
-        WysiwygPlugin.PENDING_LIST_LINE.test(newLine.text) ||
-        !(
-          this.cursorClearOfSelectionNodes(update.startState, before.main.head) ||
-          this.sourceFormattingEditAllowed(update.startState, before.main.head, fromA, toA)
-        ) ||
-        !(
-          this.cursorClearOfSelectionNodes(update.state, after.main.head) ||
-          this.sourceFormattingEditAllowed(update.state, after.main.head, fromB, toB)
-        )
-      ) {
-        ok = false
-        return
-      }
-      if (this.topBlockNameAt(update.startState, oldLine.from) !== this.topBlockNameAt(update.state, newLine.from)) {
-        ok = false
-        return
+        if (this.topBlockNameAt(update.startState, oldLine.from) !== this.topBlockNameAt(update.state, newLine.from)) {
+          ok = false
+          return
+        }
+        // 行尾两空格 / 反斜杠构成硬换行,会影响紧邻表格的 tight-top 判定(跨行装饰)
+        if (
+          /(?: {2,}|\\)$/.test(oldLine.text) ||
+          /(?: {2,}|\\)$/.test(newLine.text)
+        ) {
+          ok = false
+          return
+        }
       }
       if (after.main.head < newLine.from || after.main.head > newLine.to) ok = false
     })
@@ -1511,6 +1735,7 @@ export class WysiwygPlugin {
   /** 当前装饰集里需要随文本平移内部源码位置的 widget(表格 / 复选框) */
   private positionedWidgets(): WidgetType[] {
     const out: WidgetType[] = []
+    if (!this.hasPositionedWidget) return out
     const seen = new Set<WidgetType>()
     for (let iter = this.decorations.iter(); iter.value; iter.next()) {
       const widget = iter.value.spec.widget
@@ -1533,6 +1758,276 @@ export class WysiwygPlugin {
       if (widget instanceof TableWidget) shiftTablePositions(widget, changes)
       else if (widget instanceof CheckboxWidget) widget.shift(changes)
     }
+  }
+
+  /**
+   * 选区变化只涉及普通段落 / 列表行上的行内显隐切换时,只重建受影响行的装饰,
+   * 不重算整个可见区。返回 true 表示已成功局部更新。
+   *
+   * 条件收得很紧:无文档/视口变化、非拖选;新旧选区都落在单行内;新旧行都是
+   * 非空白普通段落 / 列表 / 标题 / 引用 / 普通围栏代码行;选区碰到的节点都是
+   * 允许局部重算的节点(行内代码 / 强调 / 行内公式 / 转义 / URL / 任务标记等);
+   * 不涉及链接、行内块公式、图片、HTML、表格、公式块、Mermaid/标签组代码块。
+   * 任意旧装饰跨出受影响行、或新生成的装饰跨行时放弃并回落完整重建。
+   */
+  private tryPartialSelectionRebuild(update: ViewUpdate): boolean {
+    if (update.docChanged || update.viewportChanged || this.pendingRetry) return false
+    if (!update.selectionSet || this.composing || this.view.composing) return false
+    if (this.conflictBlocks.length > 0 || this.persistedEmpty === null) return false
+    const before = update.startState.selection
+    const after = update.state.selection
+    if (before.ranges.length !== 1 || after.ranges.length !== 1) return false
+    const oldRange = before.main
+    const newRange = after.main
+    if (
+      oldRange.from === newRange.from &&
+      oldRange.to === newRange.to &&
+      oldRange.anchor === newRange.anchor &&
+      oldRange.head === newRange.head
+    ) {
+      return false
+    }
+    const startDoc = update.startState.doc
+    const endDoc = update.state.doc
+    const oldAnchorLine = startDoc.lineAt(oldRange.from).number
+    if (startDoc.lineAt(oldRange.to).number !== oldAnchorLine) return false
+    const newAnchorLine = endDoc.lineAt(newRange.from).number
+    if (endDoc.lineAt(newRange.to).number !== newAnchorLine) return false
+    const oldLine = startDoc.line(oldAnchorLine)
+    const newLine = endDoc.line(newAnchorLine)
+    const partialAllowed = new Set([
+      'InlineCode',
+      'Emphasis',
+      'StrongEmphasis',
+      'Strikethrough',
+      'InlineMath',
+      'Escape',
+      'URL',
+      'TaskMarker',
+      'ATXHeading1',
+      'ATXHeading2',
+      'ATXHeading3',
+      'ATXHeading4',
+      'ATXHeading5',
+      'ATXHeading6',
+      'HeaderMark',
+      'Blockquote',
+      'QuoteMark',
+      'FencedCode'
+    ])
+    const plainFence = (state: EditorState, node: SyntaxNode): boolean => {
+      if (codeGroupAt(state.doc, node, getPendingFence(state)) !== null) return false
+      const info = node.getChild('CodeInfo')
+      if (!info) return true
+      const lang = state.doc
+        .sliceString(info.from, info.to)
+        .trim()
+        .split(/\s+/)[0]
+        ?.toLowerCase()
+      return lang !== 'mermaid'
+    }
+    const namesAt = (state: EditorState, from: number, to: number): string[] | null => {
+      if (getPendingFence(state) !== null) return null
+      const line = state.doc.lineAt(from)
+      if (state.doc.lineAt(to).number !== line.number) return null
+      if (!/\S/.test(line.text)) return null
+      if (!syntaxTreeAvailable(state, line.to)) return null
+      const top = this.topBlockNameAt(state, line.from)
+      if (
+        top !== 'Paragraph' &&
+        top !== 'BulletList' &&
+        top !== 'OrderedList' &&
+        top !== 'Blockquote' &&
+        top !== 'FencedCode' &&
+        !(top && top.startsWith('ATXHeading'))
+      ) {
+        return null
+      }
+      const tree = syntaxTree(state)
+      const names: string[] = []
+      let bad = false
+      tree.iterate({
+        from: line.from,
+        to: line.to,
+        enter: node => {
+          if (node.name === 'Image' || node.name === 'HTMLTag') {
+            bad = true
+            return false
+          }
+          if (
+            WysiwygPlugin.SELECTION_SENSITIVE.has(node.name) &&
+            from <= node.to &&
+            to >= node.from
+          ) {
+            const spansLines =
+              state.doc.lineAt(node.from).number !== state.doc.lineAt(node.to).number
+            if (
+              (spansLines && node.name !== 'Blockquote' && node.name !== 'FencedCode') ||
+              !partialAllowed.has(node.name) ||
+              (node.name === 'FencedCode' && !plainFence(state, node.node))
+            ) {
+              bad = true
+              return false
+            }
+            names.push(node.name)
+          }
+          return undefined
+        }
+      })
+      return bad ? null : names
+    }
+    if (namesAt(update.startState, oldRange.from, oldRange.to) === null) return false
+    if (namesAt(update.state, newRange.from, newRange.to) === null) return false
+    const state = update.state
+    if (selectionInMath(state, this.pinRendered) !== this.mathSource) return false
+    const affected = new Map<number, Line>()
+    affected.set(oldLine.from, oldLine)
+    affected.set(newLine.from, newLine)
+    for (const line of affected.values()) {
+      if (!syntaxTreeAvailable(state, line.to)) return false
+    }
+    const tree = syntaxTree(state)
+    const doc = state.doc
+    // 与 rebuild 相同的空段落集合(只用于块配对判断;受影响行本身非空)
+    const emptyParagraphs = new Set(getEmptyParagraphs(state))
+    for (const pos of this.persistedEmpty) {
+      if (pos > doc.length) continue
+      const line = doc.lineAt(pos)
+      if (line.from === pos && !/\S/.test(line.text)) emptyParagraphs.add(pos)
+    }
+    for (const pos of [...emptyParagraphs]) {
+      if (insideCodeLikeBlockAt(tree, pos)) emptyParagraphs.delete(pos)
+    }
+    const conflicts = this.conflictsFor(doc)
+    const inConflict = (from: number, to: number): boolean =>
+      conflicts.some(block => from <= block.to && to >= block.from)
+    const docDir = getDocDir()
+    const newDecos: Range<Decoration>[] = []
+    const newAtomic: Range<Decoration>[] = []
+    const newLinks: LinkInfo[] = []
+    for (const line of affected.values()) {
+      const lineDecos: Range<Decoration>[] = []
+      const lineAtomic: Range<Decoration>[] = []
+      const lineLinks: LinkInfo[] = []
+      const ctx: RuleContext = {
+        sel: state.selection,
+        doc,
+        docDir,
+        visibleFrom: line.from,
+        visibleTo: line.to,
+        pendingFence: getPendingFence(state),
+        codeTabs: state.field(codeTabsField, false) ?? [],
+        emptyParagraphs,
+        pinRendered: this.pinRendered,
+        decos: lineDecos,
+        atomic: lineAtomic,
+        links: lineLinks,
+        decorated: new Set(),
+        blockAt: pos => {
+          const safe = Math.min(Math.max(pos, 0), tree.length)
+          return topBlockAt(tree, doc, safe)?.name ?? null
+        },
+        blockKindAt: pos => {
+          const safe = Math.min(Math.max(pos, 0), tree.length)
+          const node = topBlockAt(tree, doc, safe)
+          return node ? blockKindOf(ctx, node) : null
+        },
+        mathStartAt: from => {
+          const { starts, complete } = mathNumbering(state)
+          if (!complete) this.scheduleRetry()
+          return starts.get(from) ?? 1
+        }
+      }
+      tree.iterate({
+        from: line.from,
+        to: line.to,
+        enter: node => {
+          if (node.name !== 'Document' && inConflict(node.from, node.to)) return false
+          return applyRule(node, ctx)
+        }
+      })
+      addSymbolAutospace(state, ctx, line.from, line.to, inConflict)
+      // 只保留完全落在当前行的生成结果:规则对跨行父节点(段落 / 列表)也可能
+      // 产出别的行的装饰,那一行若是受影响行会由它自己的上下文生成;若不受影响
+      // 旧装饰原样保留。与当前行相交却跨出当前行说明存在多行装饰,放弃局部替换。
+      const keep = (range: Range<Decoration>): boolean => {
+        if (range.from >= line.from && range.to <= line.to) return true
+        if (range.from <= line.to && range.to >= line.from) throw new Error('partial-cross')
+        return false
+      }
+      try {
+        for (const range of lineDecos) if (keep(range)) newDecos.push(range)
+        for (const range of lineAtomic) if (keep(range)) newAtomic.push(range)
+      } catch {
+        return false
+      }
+      for (const link of lineLinks) {
+        if (link.from <= line.to && link.to >= line.from) {
+          if (link.from < line.from || link.to > line.to) return false
+          newLinks.push(link)
+        }
+      }
+    }
+    // 旧装饰:受影响行内(且完全落在行内)的丢弃,由新结果替换;跨行则放弃
+    const oldDecos: Range<Decoration>[] = []
+    for (let iter = this.decorations.iter(); iter.value; iter.next()) {
+      const range: Range<Decoration> = { from: iter.from, to: iter.to, value: iter.value }
+      let okToKeep = true
+      for (const l of affected.values()) {
+        if (range.from <= l.to && range.to >= l.from) {
+          if (range.from >= l.from && range.to <= l.to) {
+            okToKeep = false
+          } else {
+            return false
+          }
+          break
+        }
+      }
+      if (okToKeep) oldDecos.push(range)
+    }
+    const oldAtomic: Range<Decoration>[] = []
+    for (let iter = this.atomicSet.iter(); iter.value; iter.next()) {
+      const range: Range<Decoration> = { from: iter.from, to: iter.to, value: iter.value }
+      let okToKeep = true
+      for (const l of affected.values()) {
+        if (range.from <= l.to && range.to >= l.from) {
+          if (range.from >= l.from && range.to <= l.to) {
+            okToKeep = false
+          } else {
+            return false
+          }
+          break
+        }
+      }
+      if (okToKeep) oldAtomic.push(range)
+    }
+    const oldLinks: LinkInfo[] = []
+    for (const link of this.links) {
+      let okToKeep = true
+      for (const l of affected.values()) {
+        if (link.from <= l.to && link.to >= l.from) {
+          if (link.from >= l.from && link.to <= l.to) {
+            okToKeep = false
+          } else {
+            return false
+          }
+          break
+        }
+      }
+      if (okToKeep) oldLinks.push(link)
+    }
+    this.decorations = Decoration.set([...oldDecos, ...newDecos], true)
+    this.atomicSet = Decoration.set([...oldAtomic, ...newAtomic], true)
+    this.links = [...oldLinks, ...newLinks]
+    if (
+      newDecos.some(range => {
+        const widget = range.value.spec.widget
+        return widget instanceof TableWidget || widget instanceof CheckboxWidget
+      })
+    ) {
+      this.hasPositionedWidget = true
+    }
+    return true
   }
 
   /**
@@ -1565,6 +2060,8 @@ export class WysiwygPlugin {
     if (update.docChanged && this.persistedEmpty !== null) {
       this.persistedEmpty = this.persistedEmpty.map(pos => update.changes.mapPos(pos, -1))
     }
+    // 公式块之外发生编辑时,全文编号表只需按变更平移;省掉重建时的全树扫描
+    if (update.docChanged) mapMathNumberingCache(update.changes, update.state.doc)
     /*
      * 记录本次可见范围包含哪些行。docChanged 时 CM 的 viewportChanged 几乎总为真
      * (视口末尾在改动之后的偏移会 +1),不能拿它判断「视口变了」;真正要关心的是
@@ -1626,6 +2123,7 @@ export class WysiwygPlugin {
     }
     const skipRebuild = pinBefore === this.pinRendered && this.isPlainCursorMove(update)
     if (update.docChanged || update.viewportChanged || update.selectionSet || this.pendingRetry) {
+      const forcedRetry = this.pendingRetry
       this.pendingRetry = false
       if (skipRebuild) {
         // 只是在普通正文行之间移动光标:显隐 / 间距 / 选区相关装饰都不会变,
@@ -1636,18 +2134,39 @@ export class WysiwygPlugin {
         this.scheduleCaretGuard(update.startState.selection.main.head, gapNav, null)
         return
       }
+      if (
+        !forcedRetry &&
+        update.selectionSet &&
+        !update.docChanged &&
+        !update.viewportChanged &&
+        this.pointerDown
+      ) {
+        // 按住左键拖选:合并到下一帧再重建装饰,选区几何仍由 CM 立即更新
+        this.schedulePointerRebuild()
+        return
+      }
+      if (this.tryPartialSelectionRebuild(update)) {
+        const gapNav = update.transactions.some(
+          tr => tr.isUserEvent('select') && !tr.isUserEvent('select.pointer')
+        )
+        this.scheduleCaretGuard(update.startState.selection.main.head, gapNav, null)
+        return
+      }
       if (this.canRemapPlainEdit(update, sameVisibleLines)) {
-        const widgets = this.positionedWidgets()
-        if (this.canShiftPositionedWidgets(widgets)) {
-          // 普通正文里打一个字母 / 汉字 / 空格:装饰只有位置平移,按变更映射即可
-          this.shiftPositionedWidgets(widgets, update.changes)
-          this.remap(update.changes)
-          const gapNav = update.transactions.some(
-            tr => tr.isUserEvent('select') && !tr.isUserEvent('select.pointer')
-          )
-          this.scheduleCaretGuard(update.startState.selection.main.head, gapNav, null)
-          this.scheduleAutoTitle(update)
-          return
+        const codeCopies = this.plainEditInCode ? this.refreshedCodeCopies(update) : null
+        if (!this.plainEditInCode || codeCopies) {
+          const widgets = this.positionedWidgets()
+          if (this.canShiftPositionedWidgets(widgets)) {
+            // 普通正文 / 代码块正文里打一个字母 / 汉字 / 空格:装饰只有位置平移,按变更映射即可
+            this.shiftPositionedWidgets(widgets, update.changes)
+            this.remap(update.changes, !this.plainEditNeedsSymbols, codeCopies)
+            const gapNav = update.transactions.some(
+              tr => tr.isUserEvent('select') && !tr.isUserEvent('select.pointer')
+            )
+            this.scheduleCaretGuard(update.startState.selection.main.head, gapNav, null)
+            this.scheduleAutoTitle(update)
+            return
+          }
         }
       }
       // 把"移动之前"的光标位置交给护栏:从表格上面往下走、从下面往上走
@@ -2019,8 +2538,17 @@ export class WysiwygPlugin {
     view.dispatch({ selection: { anchor } })
   }
 
-  /** 组合期间的临时态:平移装饰范围,并丢掉因变更而跨行的 replace(CM 禁止扩展提供跨行 replace) */
-  private remap(changes: ChangeSet): void {
+  /**
+   * 组合期间/普通输入快速路径的装饰平移。
+   *
+   * plainEdit=true 时调用方已保证改动附近没有符号边界(不会新增/删除符号留白
+   * 或隔离点),跳过符号重算与去重过滤,只做位置映射。
+   */
+  private remap(
+    changes: ChangeSet,
+    plainEdit = false,
+    replaceCodeCopies: Map<number, WidgetType> | null = null
+  ): void {
     const state = this.view.state
     const doc = state.doc
     const decos: Range<Decoration>[] = []
@@ -2030,16 +2558,18 @@ export class WysiwygPlugin {
      * 用来重算符号留白。同一事务里相邻的变更合并成一段,避免重复挂装饰。
      */
     const rawRanges: { fromB: number; toB: number }[] = []
-    changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
-      rawRanges.push({ fromB, toB })
-    })
     const spans: { from: number; to: number }[] = []
-    for (const range of rawRanges) {
-      const from = Math.max(0, range.fromB - 1)
-      const to = Math.min(doc.length, range.toB + 1)
-      const last = spans[spans.length - 1]
-      if (last && from <= last.to) last.to = Math.max(last.to, to)
-      else spans.push({ from, to })
+    if (!plainEdit) {
+      changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
+        rawRanges.push({ fromB, toB })
+      })
+      for (const range of rawRanges) {
+        const from = Math.max(0, range.fromB - 1)
+        const to = Math.min(doc.length, range.toB + 1)
+        const last = spans[spans.length - 1]
+        if (last && from <= last.to) last.to = Math.max(last.to, to)
+        else spans.push({ from, to })
+      }
     }
     /**
      * 这个空隙标记的两侧字符对是否被本次变更波及。
@@ -2073,15 +2603,22 @@ export class WysiwygPlugin {
         const to = isPoint ? from : changes.mapPos(iter.to, iter.value.endSide)
         if (from > to) continue
         const spec = iter.value.spec
-        const gapCls = gapClassOf(iter.value)
-        if (to > from && dropGaps && gapCls && gapTouched(gapCls, from)) continue
-        if (isPoint && dropGaps && spec.widget instanceof SymbolGapStopWidget && stopTouched(from)) {
-          continue
+        if (dropGaps) {
+          const gapCls = gapClassOf(iter.value)
+          if (to > from && gapCls && gapTouched(gapCls, from)) continue
+          if (isPoint && spec.widget instanceof SymbolGapStopWidget && stopTouched(from)) {
+            continue
+          }
         }
         // replace 装饰(mark 以外的)不允许跨行,跨了就丢弃,避免触发 CM 断言
         const isReplace = spec.widget !== undefined || spec.class === undefined
         if (isReplace && doc.lineAt(from).to < to) continue
-        out.push({ from, to, value: iter.value })
+        let value = iter.value
+        if (replaceCodeCopies && spec.widget instanceof CodeCopyWidget) {
+          const next = replaceCodeCopies.get(iter.from)
+          if (next) value = Decoration.widget({ widget: next, side: 1 })
+        }
+        out.push({ from, to, value })
       }
     }
     move(this.decorations, decos, true)
@@ -2097,22 +2634,25 @@ export class WysiwygPlugin {
       const ctx = { doc, decos }
       for (const span of spans) addSymbolAutospace(state, ctx, span.from, span.to, inConflict)
     }
-    // 多处变更合并重算时可能碰到未受影响的边界,同一位置的空隙 / 隔离点只留一个
-    const seen = new Set<string>()
-    const unique = decos.filter(range => {
-      const cls = gapClassOf(range.value)
-      const widget = range.value.spec.widget
-      const key = cls
-        ? `gap:${cls}:${range.from}`
-        : widget instanceof SymbolGapStopWidget
-          ? `stop:${widget.side}:${range.from}`
-          : null
-      if (!key) return true
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-    this.decorations = Decoration.set(unique, true)
+    let finalDecos = decos
+    if (!plainEdit) {
+      // 多处变更合并重算时可能碰到未受影响的边界,同一位置的空隙 / 隔离点只留一个
+      const seen = new Set<string>()
+      finalDecos = decos.filter(range => {
+        const cls = gapClassOf(range.value)
+        const widget = range.value.spec.widget
+        const key = cls
+          ? `gap:${cls}:${range.from}`
+          : widget instanceof SymbolGapStopWidget
+            ? `stop:${widget.side}:${range.from}`
+            : null
+        if (!key) return true
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
+    }
+    this.decorations = Decoration.set(finalDecos, true)
     this.atomicSet = Decoration.set(atomic, true)
     this.links = this.links
       .map(l => ({ ...l, from: changes.mapPos(l.from, -1), to: changes.mapPos(l.to, 1) }))
@@ -2387,6 +2927,10 @@ export class WysiwygPlugin {
     this.decorations = Decoration.set(decos, true)
     this.atomicSet = Decoration.set(atomic, true)
     this.links = links
+    this.hasPositionedWidget = decos.some(range => {
+      const widget = range.value.spec.widget
+      return widget instanceof TableWidget || widget instanceof CheckboxWidget
+    })
 
     if (parsedAll) this.retryCount = 0
   }
@@ -2408,6 +2952,37 @@ export class WysiwygPlugin {
   }
 }
 
+
+/**
+ * 点击落点若在图片语法末尾之后的同行空白里,返回应该落到的位置(图片语法末尾)。
+ *
+ * 图片源码态时,末尾后面通常还留着一个插入图片时补的空格。点进这个空白会被
+ * CodeMirror 映射到 `node.to + 1`,选区离开 Image 节点,图片立刻翻回渲染态,
+ * 光标却还留在渲染出来的行尾(行首「+」也跟着冒出来)。
+ * 这里把落点收回到右括号后面(路径末尾):既让用户点得到括号后面,又让选区
+ * 仍然贴住 Image 节点,保持源码态、不翻回渲染。
+ */
+function imageTrailingTarget(view: EditorView, pos: number): number | null {
+  const line = view.state.doc.lineAt(pos)
+  let target: number | null = null
+  syntaxTree(view.state).iterate({
+    from: line.from,
+    to: line.to,
+    enter(node) {
+      if (node.name !== 'Image') return
+      if (node.from < line.from || node.to > line.to) return
+      const sizeAttr = imageSizeAttr(view.state.doc, node.to)
+      const end = sizeAttr ? sizeAttr.to : node.to
+      // 正好贴在语法末尾上是右括号/属性块本身,交给 CodeMirror 正常放置光标或开始拖选。
+      if (pos <= end) return
+      if (/^\s*$/.test(view.state.doc.sliceString(end, line.to))) {
+        target = end
+        return false
+      }
+    }
+  })
+  return target
+}
 
 export const wysiwygViewPlugin = ViewPlugin.fromClass(WysiwygPlugin, {
   decorations: plugin => plugin.decorations,
@@ -2493,6 +3068,23 @@ export const wysiwygViewPlugin = ViewPlugin.fromClass(WysiwygPlugin, {
         const coords = { x: event.clientX, y: event.clientY }
         const pos = view.posAtCoords(coords) ?? view.posAtCoords(coords, false)
         if (pos != null) {
+          const imageEnd = imageTrailingTarget(view, pos)
+          if (imageEnd != null) {
+            event.preventDefault()
+            const main = view.state.selection.main
+            const anchor = event.shiftKey ? main.anchor : imageEnd
+            if (main.anchor !== anchor || main.head !== imageEnd) {
+              view.dispatch({
+                selection: { anchor, head: imageEnd },
+                userEvent: 'select.pointer'
+              })
+            }
+            if (!event.shiftKey) {
+              view.plugin(wysiwygViewPlugin)?.startTrailingImageDrag(view, imageEnd)
+            }
+            view.focus()
+            return true
+          }
           const hit = caretOutsideRenderedTable(view, pos, event.clientY)
           if (hit != null) {
             event.preventDefault()

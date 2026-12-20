@@ -14,8 +14,11 @@ import {
   Check,
   CloudUpload,
   Clock,
+  FileImage,
   FileText,
+  FolderOpen,
   GitBranch,
+  Image as ImageIcon,
   Link,
   List,
   Pin,
@@ -54,7 +57,17 @@ const ICONS: Record<string, Component> = {
   link: Link,
   pin: Pin,
   file: FileText,
+  'file-image': FileImage,
+  image: ImageIcon,
+  folder: FolderOpen,
+  'folder-open': FolderOpen,
   update: ArrowUpCircle
+}
+
+/** 扩展提供的图标名只走白名单，未知名称返回 null */
+export function quickPickIcon(name: string | undefined): Component | null {
+  const key = name?.trim().toLowerCase()
+  return key ? (ICONS[key] ?? null) : null
 }
 
 /**

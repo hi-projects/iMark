@@ -18,6 +18,9 @@ import LineActionDialog from './components/LineActionDialog.vue'
 import ExtensionDialogHost from './components/ExtensionDialogHost.vue'
 import ConflictResolverDialog from './components/ConflictResolverDialog.vue'
 import ToastHost from './components/ToastHost.vue'
+import AppTooltip from './components/AppTooltip.vue'
+import CloseConfirmDialog from './components/CloseConfirmDialog.vue'
+import TabCloseConfirmDialog from './components/TabCloseConfirmDialog.vue'
 import {
   activeTab,
   appStore,
@@ -43,7 +46,7 @@ import {
   saveCurrentFile,
   saveFileAs
 } from './services/fileService'
-import { stepTab } from './services/tabs'
+import { setSessionTabOrder, stepTab } from './services/tabs'
 import {
   enterEditorAndWait,
   initVaultList,
@@ -60,10 +63,12 @@ import { openMarketSettings } from './services/settingsNav'
 import { initEditorSettings, installFontSizeWheelZoom } from './services/editorSettings'
 import { conflictResolver } from './services/conflictResolver'
 import { api } from './services/api'
+import { openCloseConfirm } from './services/closeConfirm'
 
 let offMenu: (() => void) | null = null
 let offOpenFile: (() => void) | null = null
 let offFontWheelZoom: (() => void) | null = null
+let offCloseConfirm: (() => void) | null = null
 
 /**
  * 扩展标签激活时，这些菜单命令属于扩展自己的文档，应该转发给面板而不是
@@ -229,6 +234,8 @@ onMounted(async () => {
       initSkipVaultPicker(settings.skipVaultPicker)
       // 字号/换行要赶在第一个文档装载前定下来:新建 EditorState 时会读换行偏好
       initEditorSettings(settings)
+      // 恢复标签混排顺序:文档标签和扩展标签谁先恢复,都按上次保存的位置落座
+      setSessionTabOrder(settings.tabOrder ?? [])
 
       // 启动参数里带的文件优先于「恢复上次会话」:用户双击的就是这一份,
       // 不该先把上次那批标签恢复出来(它还可能属于另一个仓库)。
@@ -280,12 +287,14 @@ onMounted(async () => {
   api.onSaveBeforeClose(() => void saveBeforeClose())
   // 运行中主进程递来一个文件(另一个实例打开同一仓库时转交过来)
   offOpenFile = api.onOpenFile(path => void openFileFromSystem(path))
+  offCloseConfirm = api.onCloseConfirm(payload => openCloseConfirm(payload.names))
 })
 
 onBeforeUnmount(() => {
   offMenu?.()
   offOpenFile?.()
   offFontWheelZoom?.()
+  offCloseConfirm?.()
 })
 </script>
 
@@ -332,4 +341,7 @@ onBeforeUnmount(() => {
   </div>
   <!-- 启动的一小段:只留窗口背景色,等 booted 定下来再画选择页或编辑器 -->
   <div v-else class="app-boot"></div>
+  <AppTooltip />
+  <CloseConfirmDialog />
+  <TabCloseConfirmDialog />
 </template>

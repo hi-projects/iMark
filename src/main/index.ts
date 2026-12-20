@@ -1,5 +1,9 @@
 import { app, protocol } from 'electron'
-import { createMainWindow, setMainWindowClosedHandler } from './window'
+import {
+  clearLegacyTaskbarTasks,
+  createMainWindow,
+  setMainWindowClosedHandler
+} from './window'
 import { registerIpc } from './ipc'
 import { registerImarkProtocol } from './protocol'
 import { buildAppMenu, setExtensionCommands, reservedAccelerators } from './menu'
@@ -12,8 +16,9 @@ import type { ExtensionContributionsSnapshot } from '@shared/extensions'
 import { checkUpdates } from './market/updates'
 import { ensureBundledProvisioned } from './market/bundled'
 import { ensureUserStylesDir, startUserStylesWatch, stopUserStylesWatch } from './userStyles'
+import { stopImageWatchers } from './imageWatch'
 import { describeDataPaths, prepareDataDirs } from './dataDir'
-import { prepareTaskbarIcon } from './system'
+import { ensureLinuxNewWindowAction, prepareTaskbarIcon } from './system'
 import { fileFromArgv, setPendingOpenFile } from './openFile'
 import {
   APP_USER_MODEL_ID,
@@ -251,6 +256,13 @@ if (!prepareDataDirs()) {
     setPendingOpenFile(pendingFile)
     // 任务栏按钮的图标要在建窗之前备好(Windows 只认真实文件路径,见 system.ts)
     await prepareTaskbarIcon()
+    // Windows 的右键条目由建窗时的 RelaunchDisplayName/RelaunchCommand 提供,
+    // 不再登记 Jump List Tasks;旧版本登记过的 Tasks 会被 Windows 持久缓存,
+    // 这里提交一次空列表把它清掉。
+    clearLegacyTaskbarTasks()
+    // Linux 任务栏/程序坞右键菜单的「新建窗口」:写用户级 .desktop 动作
+    // (GNOME/KDE/Xfce 等桌面层的机制)。失败不影响启动。
+    void ensureLinuxNewWindowAction().catch(() => undefined)
     const win = createMainWindow(
       settings,
       // 任务栏「新开一个」/ 上次仓库已开在别的窗口:要的是仓库选择页,不恢复
@@ -293,6 +305,7 @@ if (!prepareDataDirs()) {
   // 退出前停掉所有扩展宿主,并把 globalState 的待写回刷盘
   app.on('will-quit', () => {
     stopUserStylesWatch()
+    stopImageWatchers()
     stopInstanceBroker()
     void shutdownExtensions()
   })

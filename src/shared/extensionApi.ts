@@ -95,8 +95,13 @@ export class EventEmitter<T> {
     return disposable
   }
 
+  /** 是否有监听器:高频事件在构造载荷前先问一下,没订阅者就不用分配对象 */
+  hasListeners(): boolean {
+    return !this.disposed && this.listeners.size > 0
+  }
+
   fire(data: T): void {
-    if (this.disposed) return
+    if (this.disposed || this.listeners.size === 0) return
     for (const listener of [...this.listeners]) {
       try {
         listener(data)
@@ -634,6 +639,12 @@ export interface QuickPickItem {
   description?: string
   detail?: string
   picked?: boolean
+  /** 可选图标名（白名单，如 `sparkles` / `file-image`）；`choice` 弹窗的卡片会显示在标题上方 */
+  icon?: string
+  /** 图库形态的预览图:绝对文件路径(渲染层走 imark:// 协议读取,仍受仓库根范围限制) */
+  preview?: string
+  /** 图库形态的状态色:accent 强调(如已关联)、warn 提醒(如未关联)、muted 弱化 */
+  tone?: 'accent' | 'warn' | 'muted'
 }
 
 export interface QuickPickOptions {
@@ -641,6 +652,29 @@ export interface QuickPickOptions {
   placeHolder?: string
   matchOnDescription?: boolean
   matchOnDetail?: boolean
+  /**
+   * 界面形态。默认 `'list'` 是可输入筛选的快速选择；
+   * `'choice'` 是不带搜索框与底部确定按钮的二选一卡片弹窗，点击选项立即确认。
+   * 适合「下一步做什么」这类只有少量固定动作的选择。
+   * `'gallery'` 是带预览图的图库窗口，每个条目用 `preview` 指定的文件渲染缩略图。
+   */
+  presentation?: 'list' | 'choice' | 'gallery'
+}
+
+export interface OpenDialogFilter {
+  name: string
+  extensions: readonly string[]
+}
+
+export interface OpenDialogOptions {
+  title?: string
+  defaultPath?: string
+  /** 确认按钮文案，例如「插入画布」 */
+  openLabel?: string
+  canSelectFiles?: boolean
+  canSelectFolders?: boolean
+  canSelectMany?: boolean
+  filters?: readonly OpenDialogFilter[]
 }
 
 export interface StatusBarItem extends Disposable {
@@ -773,6 +807,11 @@ export interface WindowApi {
   showInputBox(options?: InputBoxOptions, token?: CancellationToken): Thenable<string | undefined>
   showQuickPick(items: readonly string[] | Thenable<readonly string[]>, options?: QuickPickOptions, token?: CancellationToken): Thenable<string | undefined>
   showQuickPick<T extends QuickPickItem>(items: readonly T[] | Thenable<readonly T[]>, options?: QuickPickOptions, token?: CancellationToken): Thenable<T | undefined>
+  /**
+   * 弹出操作系统原生文件选择对话框。用户取消时返回 `undefined`。
+   * 默认只选文件；`canSelectFolders: true` 改为选目录。
+   */
+  showOpenDialog(options?: OpenDialogOptions): Thenable<Uri[] | undefined>
   createStatusBarItem(alignment?: StatusBarAlignment, priority?: number): StatusBarItem
   createOutputChannel(name: string, options?: { log?: boolean }): OutputChannel
   createTextEditorDecorationType(options: DecorationRenderOptions): TextEditorDecorationType

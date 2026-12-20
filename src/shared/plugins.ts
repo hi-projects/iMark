@@ -60,6 +60,8 @@ export interface PluginField {
   placeholder?: string
   min?: number
   max?: number
+  /** number 字段的步进值(默认 1);也用于输入框的 step 校验 */
+  step?: number
   /** textarea 的显示行数(不影响取值) */
   rows?: number
   /** 在字段标题旁显示「恢复默认」图标;当前值与 default 相同时图标置灰 */

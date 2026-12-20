@@ -60,6 +60,12 @@ export interface DocumentPosition {
   scrollLeft: number
 }
 
+/** 上次会话的标签顺序项:普通文档按路径,扩展标签按面板 id */
+export interface SessionTabRef {
+  kind: 'file' | 'webview'
+  id: string
+}
+
 export interface Settings {
   theme: Theme
   /** 侧栏大纲是否可见 */
@@ -86,6 +92,13 @@ export interface Settings {
    * 只保留当前会话里打开的文件;关标签 / 回到选择页时随会话一起清理。
    */
   docPositions: Record<string, DocumentPosition>
+  /**
+   * 上次会话完整的标签顺序(文档页 + 扩展面板页混排)。
+   *
+   * openFiles 只记录文档路径,扩展标签由主进程单独持久化;没有这份混排顺序时,
+   * 重启/重新打开仓库后扩展标签与文档标签的相对位置会随恢复先后乱掉。
+   */
+  tabOrder: SessionTabRef[]
   /** 自动保存方式(设置面板「编辑器」页) */
   autoSaveMode: AutoSaveMode
   /**
@@ -304,4 +317,33 @@ export interface CloneProgress {
   percent: number | null
   /** 当前计数/速率,如「56/123, 1.20 MiB | 300.00 KiB/s」;没有时为空串 */
   detail: string
+}
+
+/** 资产在文档中的一处引用位置(行 / 列都从 1 开始) */
+export interface VaultAssetReference {
+  /** 引用它的文档绝对路径 */
+  docPath: string
+  /** 相对仓库根的路径(用 `/` 分隔,界面显示用) */
+  docRel: string
+  /** 所在行,从 1 开始 */
+  line: number
+  /** 该行内命中的起始列,从 1 开始 */
+  column: number
+}
+
+/** 仓库 `.assets/` 里的一个资产及其文档引用 */
+export interface VaultAsset {
+  name: string
+  path: string
+  size: number
+  mtimeMs: number
+  /** 是否为本应用生成的受管图片(见 shared/imageAssets) */
+  managed: boolean
+  references: VaultAssetReference[]
+}
+
+/** 移除未关联资产的结果 */
+export interface TrashVaultAssetsResult {
+  removed: string[]
+  failed: { name: string; error: string }[]
 }

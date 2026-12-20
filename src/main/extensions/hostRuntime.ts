@@ -62,6 +62,7 @@ import type {
   QuickPickItem,
   QuickPickOptions,
   InputBoxOptions,
+  OpenDialogOptions,
   TextDocument,
   TextDocumentChangeEvent,
   TextDocumentContentChangeEvent,
@@ -1651,7 +1652,9 @@ export class ExtensionHostRuntime {
     }
     doc.isClosed = false
     for (const ext of this.extensions.values()) {
-      if (ext.activated) ext.events.openDocument.fire(doc)
+      if (ext.activated && ext.events.openDocument.hasListeners()) {
+        ext.events.openDocument.fire(doc)
+      }
     }
   }
 
@@ -1677,7 +1680,7 @@ export class ExtensionHostRuntime {
     }
     const { contentChanges } = doc.apply(change)
     for (const ext of this.extensions.values()) {
-      if (!ext.activated) continue
+      if (!ext.activated || !ext.events.changeDocument.hasListeners()) continue
       ext.events.changeDocument.fire({ document: doc, contentChanges })
     }
   }
@@ -1738,8 +1741,12 @@ export class ExtensionHostRuntime {
     this.visibleUris = visible
     for (const ext of this.extensions.values()) {
       if (!ext.activated) continue
-      ext.events.activeEditor.fire(this.activeEditorFor(ext))
-      ext.events.visibleEditors.fire(this.visibleEditorsFor(ext))
+      if (ext.events.activeEditor.hasListeners()) {
+        ext.events.activeEditor.fire(this.activeEditorFor(ext))
+      }
+      if (ext.events.visibleEditors.hasListeners()) {
+        ext.events.visibleEditors.fire(this.visibleEditorsFor(ext))
+      }
     }
   }
 
@@ -1752,12 +1759,19 @@ export class ExtensionHostRuntime {
     if (!doc) return
     for (const ext of this.extensions.values()) {
       if (!ext.activated) continue
+      const wantSelection = ext.events.selectionChanged.hasListeners()
+      const wantRanges = ext.events.visibleRanges.hasListeners()
+      if (!wantSelection && !wantRanges) continue
       const editor = this.editorFor(ext, uri)
-      ext.events.selectionChanged.fire({
-        textEditor: editor,
-        selections: this.selectionsOf(uri)
-      })
-      ext.events.visibleRanges.fire({ textEditor: editor, visibleRanges: editor.visibleRanges })
+      if (wantSelection) {
+        ext.events.selectionChanged.fire({
+          textEditor: editor,
+          selections: this.selectionsOf(uri)
+        })
+      }
+      if (wantRanges) {
+        ext.events.visibleRanges.fire({ textEditor: editor, visibleRanges: editor.visibleRanges })
+      }
     }
   }
 
@@ -2075,6 +2089,7 @@ export class ExtensionHostRuntime {
       showInputBox: (options?: InputBoxOptions) => runtime.showInputBox(ext, options),
       showQuickPick: (items: readonly unknown[] | Thenable<readonly unknown[]>, options?: QuickPickOptions) =>
         runtime.showQuickPick(ext, items, options),
+      showOpenDialog: (options?: OpenDialogOptions) => runtime.showOpenDialog(ext, options),
       createStatusBarItem: (alignment?: StatusBarAlignment, priority?: number) =>
         runtime.createStatusBarItem(ext, alignment, priority),
       createOutputChannel: (name: string) => runtime.createOutputChannel(ext, name),
@@ -2088,8 +2103,8 @@ export class ExtensionHostRuntime {
       ) => runtime.createWebviewPanel(ext, viewType, title, options),
       registerWebviewPanelSerializer: (viewType: string, serializer: WebviewPanelSerializer) =>
         runtime.registerWebviewSerializer(ext, viewType, serializer),
-      showTextDocument: (document: TextDocument, _column?: ViewColumn, _preserveFocus?: boolean) =>
-        runtime.showTextDocument(ext, document),
+      showTextDocument: (document: TextDocument, column?: ViewColumn, preserveFocus?: boolean) =>
+        runtime.showTextDocument(ext, document, column, preserveFocus),
       showConflictResolver: (
         files: readonly string[],
         options?: { onlyUnopened?: boolean }
@@ -2342,7 +2357,13 @@ export class ExtensionHostRuntime {
             label: String(item.label ?? ''),
             description: item.description,
             detail: item.detail,
-            picked: item.picked
+            picked: item.picked,
+            icon: typeof item.icon === 'string' ? item.icon : undefined,
+            preview: typeof item.preview === 'string' ? item.preview : undefined,
+            tone:
+              item.tone === 'accent' || item.tone === 'warn' || item.tone === 'muted'
+                ? item.tone
+                : undefined
           }
     )
     const value = await this.request<string | string[] | null>(r => ({
@@ -2356,12 +2377,41 @@ export class ExtensionHostRuntime {
         canPickMany: false,
         ignoreFocusOut: false,
         matchOnDescription: options?.matchOnDescription,
-        matchOnDetail: options?.matchOnDetail
+        matchOnDetail: options?.matchOnDetail,
+        presentation: options?.presentation
       }
     }), NO_TIMEOUT)
     if (value === null || value === undefined) return undefined
     const label = Array.isArray(value) ? value[0] : value
     return list.find(item => (typeof item === 'string' ? item === label : item.label === label))
+  }
+
+  private async showOpenDialog(
+    ext: RuntimeExtension,
+    options?: OpenDialogOptions
+  ): Promise<Uri[] | undefined> {
+    const value = await this.request<string[] | null>(
+      r => ({
+        kind: 'openDialog.show',
+        requestId: r,
+        extensionId: ext.id,
+        options: {
+          title: options?.title,
+          defaultPath: options?.defaultPath,
+          openLabel: options?.openLabel,
+          canSelectFiles: options?.canSelectFiles,
+          canSelectFolders: options?.canSelectFolders,
+          canSelectMany: options?.canSelectMany,
+          filters: options?.filters?.map(filter => ({
+            name: filter.name,
+            extensions: [...filter.extensions]
+          }))
+        }
+      }),
+      NO_TIMEOUT
+    )
+    if (!value || value.length === 0) return undefined
+    return value.map(file => Uri.file(file))
   }
 
   createStatusBarItem(
@@ -2563,14 +2613,22 @@ export class ExtensionHostRuntime {
     return null
   }
 
-  private async showTextDocument(ext: RuntimeExtension, document: TextDocument): Promise<TextEditor> {
+  private async showTextDocument(
+    ext: RuntimeExtension,
+    document: TextDocument,
+    column?: ViewColumn,
+    preserveFocus?: boolean
+  ): Promise<TextEditor> {
     const uri = document.uri.toString()
     await this.request<unknown>(r => ({
       kind: 'editor.showDocument',
       requestId: r,
       extensionId: ext.id,
       uri,
-      options: {}
+      options: {
+        ...(column !== undefined ? { viewColumn: column } : {}),
+        ...(preserveFocus === true ? { preserveFocus: true } : {})
+      }
     }))
     return this.editorFor(ext, uri)
   }
@@ -2609,7 +2667,6 @@ export class ExtensionHostRuntime {
   }
 
   private fileSystem(ext: RuntimeExtension): Record<string, unknown> {
-    void ext
     const pathOf = (uri: Uri): string => {
       if (uri.scheme !== 'file') throw new Error(`只支持 file: URI，收到 ${uri.toString()}`)
       return uri.fsPath
@@ -2644,7 +2701,17 @@ export class ExtensionHostRuntime {
         await mkdir(pathOf(uri), { recursive: true })
       },
       delete: async (uri: Uri, options?: { recursive?: boolean; useTrash?: boolean }): Promise<void> => {
-        await rm(pathOf(uri), { recursive: options?.recursive ?? false, force: true })
+        const target = pathOf(uri)
+        if (options?.useTrash) {
+          await this.request<void>(r => ({
+            kind: 'fs.trash',
+            requestId: r,
+            extensionId: ext.id,
+            path: target
+          }))
+          return
+        }
+        await rm(target, { recursive: options?.recursive ?? false, force: true })
       },
       rename: async (source: Uri, target: Uri, options?: { overwrite?: boolean }): Promise<void> => {
         if (!options?.overwrite) {

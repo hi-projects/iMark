@@ -205,7 +205,10 @@ export function resolveDataPaths(input: DataPathsInput): DataPaths {
 
 let cached: DataPaths | null = null
 
-/** 本次实例占的槽位(1 = 主 profile;2 起是 profile-2/profile-3…)。只用于日志 */
+/**
+ * 本次实例占的槽位(1 = 主 profile;2 起是 profile-2/profile-3…)。
+ * 除日志外,窗口级的持久状态(如扩展 webview 面板)也按槽位分开存。
+ */
 let instanceSlot = 1
 
 /** 应用所在目录:安装版 = exe 所在目录;开发版 = 仓库根 */
@@ -243,6 +246,14 @@ export function dataRoot(): string {
 /** Chromium 的 profile 目录(userData 与 sessionData 都指它) */
 export function profileDir(): string {
   return current().profileDir
+}
+
+/**
+ * 本次实例占的 profile 槽位。显式 `--user-data-dir` 恒为 1;
+ * 普通多开时第二个实例为 2,依此类推(见 claimProfile)。
+ */
+export function instanceSlotNumber(): number {
+  return instanceSlot
 }
 
 /** 一行日志用的描述(dev 启动时打印,出问题时一眼能看出它在用哪个目录) */

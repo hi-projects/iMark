@@ -26,7 +26,9 @@ import type {
   KnownProjectGitRemote,
   VaultGitRemote,
   VaultGitRemoteInput,
-  VaultNode
+  VaultNode,
+  VaultAsset,
+  TrashVaultAssetsResult
 } from './types'
 import type { UserStyleImportResult, UserStyleState } from './userStyles'
 import type {
@@ -95,7 +97,15 @@ export interface WindowApi {
   setDocDirty(dirty: boolean, dirtyNames?: string[]): void
   /** 当前文档的绝对路径(没打开文件时 null)—— 主进程据此划定 imark:// 能读的范围 */
   setDocPath(path: string | null): void
+  /** 监听本地图片文件变化(只对外部真实变化推送,用于实时刷新渲染态图片/画布) */
+  watchImage(path: string): void
+  unwatchImage(path: string): void
+  onImageChanged(cb: (path: string) => void): () => void
   notifySaveDone(ok: boolean): void
+  /** 主进程请求在窗口关闭前确认未保存更改(渲染层弹主题化对话框) */
+  onCloseConfirm(cb: (payload: { names: string[] }) => void): () => void
+  /** 用户取消了关闭 */
+  cancelClose(): void
   /** 必须在 preload 同步调用 webUtils.getPathForFile,主世界无法直接访问 */
   getPathForFile(file: File): string
   onMenuCommand(cb: (id: MenuCommandId) => void): () => void
@@ -163,6 +173,13 @@ export interface WindowApi {
   /** 所有已经配置过的项目远程,供设置页「已有远程」下拉选择 */
   knownProjectGitRemotes(): Promise<KnownProjectGitRemote[]>
   listVault(path: string): Promise<VaultNode>
+  /** 列出仓库 .assets/ 里的资产及它们在文档中的引用位置(资产管理) */
+  listVaultAssets(vaultPath: string): Promise<VaultAsset[]>
+  /**
+   * 把 names 里明确给出、当前仍无任何文档引用的资产移到系统回收站。
+   * 主进程会重新扫描一遍引用,有引用的跳过;返回实际移除 / 失败的清单。
+   */
+  trashUnreferencedAssets(vaultPath: string, names: string[]): Promise<TrashVaultAssetsResult>
   /**
    * 这些路径里**确认已经不是目录**的那些(保持传入顺序):路径不存在,或被同名
    * 文件占住。暂时查不了的(权限、网络超时)不算 —— 不能凭一次失败就把仓库弄丢。

@@ -68,6 +68,15 @@
   /* 正文字号就是设置里的值,所见即所得(见 tokens.css) */
   font-size: var(--editor-body-size);
   line-height: max(1.25, calc(1 + var(--editor-line-space, 1)));
+  /*
+   * 始终给纵向滚动条留出槽位。
+   *
+   * 渲染态图片比源码态一行文字高,切换时内容可能刚好跨过视口高度、让滚动条
+   * 出现 / 消失。滚动条占掉的 11px 会改变 .cm-scroller 的可用宽度,居中的正文栏
+   * 宽度和居中位置跟着抖一下 —— 看起来就是整个页面切换画布状态时往右/左跑。
+   * 预留槽位后两态的可用宽度完全一致,不会横向跳动。
+   */
+  scrollbar-gutter: stable;
 }
 
 /*
@@ -998,6 +1007,17 @@
 }
 
 /*
+ * 单元格里的行内代码用浏览器的等宽 `code` 默认样式,字体度量与正文不同,
+ * 继承的行高一样却会把行盒多撑高 1px。点击进入编辑态时格子换成纯文本
+ * `on_init`(源码反引号),这 1px 回落,整行显得往上跳了一下。把代码自己的
+ * 行盒压到字号以内,让它不参与撑高,两种状态行高保持一致。
+ */
+.cm-md-table-widget th code,
+.cm-md-table-widget td code {
+  line-height: 1;
+}
+
+/*
  * 单元格里的单行列表(解析规则见 services/cellList.ts)。GFM 的格子里放不下
  * 块级列表,这里把 `- 甲；- 乙` 折成真正的 <ul>/<ol>。缩进收紧,免得列表把
  * 列撑宽;对齐跟随单元格 —— 表格设成居中时,列表内容也该是居中的。
@@ -1130,8 +1150,14 @@
   background: var(--bg-selection);
 }
 
-.cm-md-table-trash svg {
+.cm-md-table-trash svg,
+.cm-md-table-copy svg {
   display: block;
+}
+
+.cm-md-table-copy.is-copied {
+  color: var(--success);
+  border-color: var(--success);
 }
 
 /* 整表对齐:按钮在右上角按钮组里,菜单从按钮左侧展开 */
@@ -1456,6 +1482,7 @@
  * border 是卡片内部的事。留着 4px 的 margin,0 档也会离一条缝。
  */
 .cm-md-mermaid {
+  position: relative;
   display: block;
   margin: 0;
   /* 宿主行字号归零后补回,loading / error 文案才有字号 */
@@ -1466,6 +1493,37 @@
   background: var(--bg-codeblock);
   overflow-x: auto;
   text-align: center;
+}
+
+/* 卡片右上角「转为画布」按钮:常驻但克制,悬停/聚焦时提亮 */
+.cm-md-mermaid-convert {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-editor);
+  color: var(--text-tertiary);
+  cursor: pointer;
+  opacity: 0.72;
+  transition:
+    opacity 0.12s,
+    background 0.12s,
+    color 0.12s;
+}
+
+.cm-md-mermaid-convert:hover,
+.cm-md-mermaid-convert:focus-visible {
+  opacity: 1;
+  background: var(--bg-toolbar-btn-hover);
+  color: var(--text-secondary);
 }
 
 .cm-md-mermaid svg {
@@ -1578,16 +1636,16 @@
 .cm-md-image {
   display: inline-block;
   vertical-align: top;
-  /* 「在画布中打开」按钮的定位参照 */
+  /* 右上角画布按钮的定位参照 */
   position: relative;
 }
 
-/* 本地 SVG 右上角的入口:悬停/聚焦时更亮,平时压暗一点不抢图片本身 */
-.cm-md-svg-edit {
-  position: absolute;
+/* 本地 SVG 右上角的入口:平时隐藏,只有鼠标悬浮在画布上时才显示 */
+.cm-md-svg-edit,
+.cm-md-svg-rename,
+.cm-md-svg-delete {
+  position: relative;
   z-index: 1;
-  top: 8px;
-  right: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1599,18 +1657,82 @@
   background: var(--bg-editor);
   color: var(--text-tertiary);
   cursor: pointer;
-  opacity: 0.72;
+  opacity: 0;
+  pointer-events: none;
   transition:
     opacity 0.12s,
     background 0.12s,
     color 0.12s;
 }
 
-.cm-md-svg-edit:hover,
-.cm-md-svg-edit:focus-visible {
+/*
+ * 三个按钮装在一整块可悬停的操作区里:操作区左边压进图片 8px,
+ * 鼠标从图片移到按钮途中始终落在 .cm-md-image 的子孙元素上,
+ * 父级 :hover 不会断开,按钮就不会半路消失。
+ */
+.cm-md-svg-actions {
+  position: absolute;
+  z-index: 1;
+  top: -6px;
+  right: -90px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 98px;
+  height: 22px;
+  padding-left: 16px;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.cm-md-image:hover .cm-md-svg-actions,
+.cm-md-image-actions-visible .cm-md-svg-actions {
+  pointer-events: auto;
+}
+
+.cm-md-image:hover .cm-md-svg-edit,
+.cm-md-image:hover .cm-md-svg-rename,
+.cm-md-image:hover .cm-md-svg-delete,
+.cm-md-image-actions-visible .cm-md-svg-edit,
+.cm-md-image-actions-visible .cm-md-svg-rename,
+.cm-md-image-actions-visible .cm-md-svg-delete {
   opacity: 1;
+  pointer-events: auto;
+}
+
+/* 按钮在右上角操作区内从左到右排列:在画布中打开 / 修改画布名称 / 删除画布 */
+
+.cm-md-svg-edit:hover,
+.cm-md-svg-edit:focus-visible,
+.cm-md-svg-rename:hover,
+.cm-md-svg-rename:focus-visible,
+.cm-md-svg-delete:hover,
+.cm-md-svg-delete:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
   background: var(--bg-toolbar-btn-hover);
   color: var(--text-secondary);
+}
+
+.cm-md-svg-delete:hover,
+.cm-md-svg-delete:focus-visible {
+  color: var(--danger);
+}
+
+/* 正文里悬停在画布上时浮出的局部放大镜 */
+.cm-md-image-loupe {
+  position: fixed;
+  z-index: 220;
+  display: none;
+  width: 180px;
+  height: 180px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  background-color: var(--bg-editor);
+  background-repeat: no-repeat;
+  box-shadow: 0 12px 32px var(--shadow);
+  pointer-events: none;
+  overflow: hidden;
 }
 
 .cm-md-image img {
@@ -1619,6 +1741,41 @@
   max-height: 420px;
   margin: 4px 0;
   border-radius: 6px;
+}
+
+/*
+ * 本地 SVG 画布在正文里默认按正文栏宽度完整显示,不再受普通图片 420px
+ * 高度上限压缩 —— 画布通常内容密集,被高度上限缩小后文字几乎看不清。
+ */
+.cm-md-image-canvas img {
+  max-height: none;
+}
+
+/* 悬浮滚轮缩放 / 已持久化的自定义宽度:放开显示上限,正文正常让位 */
+.cm-md-image.cm-md-image-zooming img,
+.cm-md-image.cm-md-image-sized img {
+  max-width: none;
+  max-height: none;
+}
+
+.cm-md-image-zoom-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 12px;
+  z-index: 2;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+  font-size: 11px;
+  line-height: 16px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.cm-md-image.cm-md-image-zooming .cm-md-image-zoom-badge {
+  opacity: 1;
 }
 
 .cm-md-image.cm-md-image-error {

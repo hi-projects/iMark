@@ -51,9 +51,20 @@ export const IPC = {
    * 目录下的同名文件切换时文件名不变 —— 那种情况下文档路径照样得更新。
    */
   DocPath: 'doc:path',
+  /**
+   * 渲染↔主:本地图片文件监听(iDraw 保存画布后,笔记里的渲染态图片要实时重新读盘)。
+   * 渲染层对当前活着的 ImageWidget 登记/注销路径;主进程监听所在目录,文件变化时推送变化。
+   */
+  ImageWatch: 'image:watch',
+  ImageUnwatch: 'image:unwatch',
+  ImageChanged: 'image:changed',
   MenuCommand: 'menu:command',
   SaveBeforeClose: 'app:save-before-close',
   SaveDone: 'app:save-done',
+  /** 主→渲染:窗口有关闭时的未保存更改,由渲染层弹主题化确认框 */
+  CloseConfirm: 'app:close-confirm',
+  /** 渲染→主:关闭确认框里点了「取消」 */
+  CloseCancel: 'app:close-cancel',
   /**
    * 主→渲染:系统递来一个要打开的文件(双击 .md / 资源管理器「打开方式」)。
    *
@@ -115,6 +126,10 @@ export const IPC = {
   VaultRename: 'vault:rename',
   VaultDelete: 'vault:delete',
   VaultConfirmDelete: 'vault:confirm-delete',
+  /** 渲染→主:列出仓库 .assets/ 资产及各自在文档中的引用位置(设置页「资产管理」) */
+  VaultAssetList: 'vault:asset-list',
+  /** 渲染→主:把明确给出且确认仍无文档引用的资产移到系统回收站 */
+  VaultAssetTrash: 'vault:asset-trash',
   // ---------- 扩展 ----------
   /** 渲染→主:整份扩展视图(含密钥掩码) */
   ExtensionList: 'extension:list',

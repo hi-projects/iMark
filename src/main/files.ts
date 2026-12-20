@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import type { Dirent, Stats } from 'node:fs'
 import {
   copyFile,
   mkdir,
@@ -13,8 +14,14 @@ import {
 } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { shell } from 'electron'
-import { isManagedImageName } from '@shared/imageAssets'
-import type { ReadResult, VaultNode } from '@shared/types'
+import { findAssetReferences, isManagedImageName } from '@shared/imageAssets'
+import type {
+  ReadResult,
+  TrashVaultAssetsResult,
+  VaultAsset,
+  VaultAssetReference,
+  VaultNode
+} from '@shared/types'
 import { dataRoot } from './dataDir'
 import { listVault } from './vault'
 
@@ -352,4 +359,127 @@ export async function restoreImageAssets(
       console.error('[iMark] 恢复图片资产失败', name, err)
     }
   }
+}
+
+// ---------- 资产管理 ----------
+
+interface ScannedAsset {
+  name: string
+  path: string
+  size: number
+  mtimeMs: number
+  managed: boolean
+  references: VaultAssetReference[]
+}
+
+/**
+ * 列出仓库 `.assets/` 里的资产,并扫描仓库里的笔记找出每处引用位置。
+ *
+ * `.assets/` 可能不存在(还没粘贴过图片),按空列表返回。扫描笔记失败时抛错:
+ * 读不清引用就不能把资产当成「未关联」,否则用户点清理会误删还在用的图片。
+ */
+async function scanVaultAssets(vaultPath: string): Promise<ScannedAsset[]> {
+  if (typeof vaultPath !== 'string' || !vaultPath || !isAbsolute(vaultPath)) {
+    throw new Error('仓库路径无效')
+  }
+  const assetsDir = join(vaultPath, '.assets')
+  const entries: Dirent[] = await readdir(assetsDir, { withFileTypes: true }).catch(err => {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw err
+  })
+  const files = entries.filter(entry => entry.isFile()).map(entry => entry.name).sort((a, b) =>
+    a.localeCompare(b, 'zh-CN', { numeric: true })
+  )
+  if (files.length === 0) return []
+
+  const notes = await vaultNotePaths(vaultPath)
+  if (!notes) throw new Error('无法读取仓库文档，无法判断资产引用')
+
+  const refsByName = new Map<string, VaultAssetReference[]>()
+  for (const name of files) refsByName.set(name, [])
+  for (const note of notes) {
+    let text = ''
+    try {
+      text = await fsRead(note, 'utf8')
+    } catch {
+      continue
+    }
+    if (!text) continue
+    const hits = findAssetReferences(text, files)
+    if (hits.length === 0) continue
+    const docRel = relative(vaultPath, note).replace(/\\/g, '/')
+    for (const hit of hits) {
+      refsByName.get(hit.name)?.push({
+        docPath: note,
+        docRel,
+        line: hit.line,
+        column: hit.column
+      })
+    }
+  }
+
+  const assets: ScannedAsset[] = []
+  for (const name of files) {
+    const full = join(assetsDir, name)
+    let info: Stats
+    try {
+      info = await stat(full)
+      if (!info.isFile()) continue
+    } catch {
+      continue
+    }
+    const refs = refsByName.get(name) ?? []
+    refs.sort((a, b) => a.docRel.localeCompare(b.docRel, 'zh-CN') || a.line - b.line || a.column - b.column)
+    assets.push({
+      name,
+      path: full,
+      size: info.size,
+      mtimeMs: info.mtimeMs,
+      managed: isManagedImageName(name),
+      references: refs
+    })
+  }
+  return assets
+}
+
+/** 资产列表(供设置页「资产管理」):每个资产连同它的文档引用位置 */
+export async function listVaultAssets(vaultPath: string): Promise<VaultAsset[]> {
+  return scanVaultAssets(vaultPath)
+}
+
+/**
+ * 移除未关联文档的资产(移到系统回收站)。
+ *
+ * 只删 `names` 里明确给出、当前存在于 `.assets/`、并且**再次扫描后仍无任何
+ * 文档引用**的文件 —— 列表打开后可能刚有文档保存了引用,不能按旧快照删。
+ * 其余(已有关联 / 已不存在)静默跳过,单个文件回收失败记在 failed 里。
+ */
+export async function trashUnreferencedVaultAssets(
+  vaultPath: string,
+  names: string[]
+): Promise<TrashVaultAssetsResult> {
+  const result: TrashVaultAssetsResult = { removed: [], failed: [] }
+  if (!Array.isArray(names) || names.length === 0) return result
+  const candidates = [...new Set(names)].filter(
+    name => typeof name === 'string' && name && !/[/\\]/.test(name) && name !== '.' && name !== '..'
+  )
+  if (candidates.length === 0) return result
+
+  const assets = await scanVaultAssets(vaultPath)
+  const byName = new Map(assets.map(asset => [asset.name, asset]))
+  for (const name of candidates) {
+    const asset = byName.get(name)
+    if (!asset) continue
+    if (asset.references.length > 0) continue
+    try {
+      await shell.trashItem(asset.path)
+      result.removed.push(name)
+    } catch (err) {
+      result.failed.push({
+        name,
+        error: err instanceof Error ? err.message : String(err)
+      })
+    }
+  }
+  return result
 }

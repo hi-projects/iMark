@@ -174,3 +174,27 @@
   background: var(--accent);
   filter: brightness(1.1);
 }
+
+/* ---------- 关闭窗口 / 退出时的未保存确认框 ---------- */
+
+.close-confirm-mask {
+  z-index: 500;
+}
+
+.close-confirm-dialog {
+  width: min(420px, calc(100vw - 48px));
+}
+
+.close-confirm-message {
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.close-confirm-detail {
+  color: var(--text-tertiary);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-line;
+  word-break: break-word;
+}

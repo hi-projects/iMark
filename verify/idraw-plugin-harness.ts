@@ -5,8 +5,10 @@
  * `ensureBundledProvisioned()` 从 `src/main/market/builtin/` 补装扩展包,
  * 然后按用户的真实路径走一遍:
  *
- *   1 笔记行首「+」→「画布」→ 先问名称 → 文件先落盘,图像插在「+」所在行,
- *     标签里挂载整个 iDraw 应用;文件树不再有「新建画布」按钮
+ *   1 笔记行首「+」→「画布」→ 选择「新建画布」→ 先问名称 → 文件先落盘,
+ *     图像插在「+」所在行,标签里挂载整个 iDraw 应用;文件树不再有「新建画布」按钮
+ *   1c 「插入画布」:系统文件选择框挑 SVG;资产目录外的画布先复制到
+ *     `.assets/` 再插入
  *   2 点模板卡片 → 5 节点 / 4 连线,标签出现未保存圆点
  *   3 「保存画布」→ 不弹路径框,直接写回创建时的 SVG
  *   4 命令面板的「新建画布」仍先问名称;「打开画布」→ 快速选择里重新打开,节点恢复
@@ -19,7 +21,7 @@
  *   xvfb-run -a node verify/run.mjs idraw-plugin
  */
 
-import { app, BrowserWindow, dialog, protocol, type WebFrameMain } from 'electron'
+import { app, BrowserWindow, dialog, protocol, shell, type WebFrameMain } from 'electron'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -89,6 +91,34 @@ async function main(): Promise<void> {
   await app.whenReady()
   ;(dialog as unknown as { showMessageBox: unknown }).showMessageBox = async () => ({ response: 1 })
   ;(dialog as unknown as { showMessageBoxSync: unknown }).showMessageBoxSync = () => 1
+  ;(shell as unknown as { trashItem: unknown }).trashItem = async (target: string) => {
+    await rm(target, { force: true })
+  }
+  // 原生文件选择框:验证弹的是系统对话框,并预先排好用户会选中的文件
+  interface OpenDialogCall {
+    title?: string
+    buttonLabel?: string
+    defaultPath?: string
+    properties?: string[]
+    filters?: { name: string; extensions: string[] }[]
+    hadParent?: boolean
+  }
+  const openDialogCalls: OpenDialogCall[] = []
+  const openDialogQueue: { canceled: boolean; filePaths: string[]; hold?: boolean }[] = []
+  let releaseOpenDialog: (() => void) | null = null
+  ;(dialog as unknown as { showOpenDialog: unknown }).showOpenDialog = async (
+    ...args: unknown[]
+  ) => {
+    const options = args[args.length - 1] as OpenDialogCall
+    openDialogCalls.push({ ...options, hadParent: args.length >= 2 && Boolean(args[0]) })
+    const item = openDialogQueue.shift() ?? { canceled: true, filePaths: [] }
+    if (item.hold) {
+      await new Promise<void>(resolve => {
+        releaseOpenDialog = resolve
+      })
+    }
+    return { canceled: item.canceled, filePaths: item.filePaths }
+  }
 
   const ud = app.getPath('userData')
   const vault = join(ud, 'vault')
@@ -273,6 +303,37 @@ async function main(): Promise<void> {
       return true
     })()`)
 
+  const pickDialogLabel = (label: string): Promise<boolean> =>
+    evalJs<boolean>(`(() => {
+      const item = [...document.querySelectorAll('.ext-dialog-item')]
+        .find(el => el.querySelector('.ext-dialog-item-label')?.textContent?.trim() === ${JSON.stringify(label)})
+      if (!item) return false
+      item.click()
+      return true
+    })()`)
+
+  const clickPlus = async (): Promise<boolean> => {
+    // 图片渲染态行不再显示「+」；回到开头标题行再点，避免光标留在刚插入的图片行
+    await evalJs("(() => { document.querySelector('.cm-content')?.focus() })()")
+    wc.focus()
+    wc.sendInputEvent({ type: 'keyDown', keyCode: 'Home', modifiers: ['control'] })
+    wc.sendInputEvent({ type: 'keyUp', keyCode: 'Home', modifiers: ['control'] })
+    await sleep(120)
+    if (!(await waitFor("document.querySelector('.line-plus')", 8000))) return false
+    return click('.line-plus')
+  }
+
+  const clickLineCanvas = async (): Promise<boolean> => {
+    if (!(await waitFor("document.querySelector('.line-menu-item')", 4000))) return false
+    return evalJs<boolean>(`(() => {
+      const el = [...document.querySelectorAll('.line-menu-item')]
+        .find(item => item.textContent?.trim() === '画布')
+      if (!el) return false
+      el.click()
+      return true
+    })()`)
+  }
+
   console.log('\n【1】笔记行首「+」→「画布」:先问名称,再插入图像并打开标签页')
   check(
     '文件树不再有「新建画布」按钮',
@@ -288,18 +349,48 @@ async function main(): Promise<void> {
       return plus ? Number(plus.dataset.line) : -1
     })()`)) === 1
   )
-  check('「+」点得开', await click('.line-plus'))
+  check('「+」点得开', await clickPlus())
   check('菜单里有「画布」', await waitFor("document.querySelector('.line-menu-item')", 4000))
+  check('点「画布」', await clickLineCanvas())
+  check('弹出画布操作选择框', await waitFor("document.querySelector('.ext-dialog-list')", 8000))
   check(
-    '点「画布」',
+    '选择框包含「插入画布」和「新建画布」',
     await evalJs<boolean>(`(() => {
-      const el = [...document.querySelectorAll('.line-menu-item')]
-        .find(item => item.textContent?.trim() === '画布')
-      if (!el) return false
-      el.click()
-      return true
+      const labels = [...document.querySelectorAll('.ext-dialog-item-label')].map(el => el.textContent.trim())
+      return labels.includes('插入画布') && labels.includes('新建画布')
     })()`)
   )
+  check(
+    '两个图标卡片不显示悬停说明(title)',
+    await evalJs<boolean>(`(() => {
+      const items = [...document.querySelectorAll('.ext-dialog-choice-item')]
+      return items.length === 2 && items.every(el => !el.hasAttribute('title'))
+    })()`)
+  )
+  check(
+    '有「画布」外框包住两张并排图标卡片,没有搜索框/底部按钮/说明文字',
+    await evalJs<boolean>(`(() => {
+      if (document.querySelector('.ext-dialog-input')) return false
+      if (document.querySelector('.line-dialog-foot')) return false
+      const dialog = document.querySelector('.ext-dialog.ext-dialog-choice')
+      if (!dialog) return false
+      const frameStyle = getComputedStyle(dialog)
+      if (frameStyle.borderTopWidth === '0px') return false
+      if ((document.querySelector('.ext-dialog-title')?.textContent?.trim() ?? '') !== '画布') {
+        return false
+      }
+      const list = document.querySelector('.ext-dialog-choice-list')
+      if (!list || getComputedStyle(list).flexDirection !== 'row') return false
+      const items = [...document.querySelectorAll('.ext-dialog-choice-item')]
+      if (items.length !== 2) return false
+      if (document.querySelectorAll('.ext-dialog-item-desc').length !== 0) return false
+      const icons = [...document.querySelectorAll('.ext-dialog-choice-icon svg')]
+      if (icons.length !== 2) return false
+      const labels = items.map(el => el.querySelector('.ext-dialog-item-label')?.textContent?.trim())
+      return labels.includes('插入画布') && labels.includes('新建画布')
+    })()`)
+  )
+  check('选择「新建画布」', await pickDialogLabel('新建画布'))
   check('先弹出名称输入框', await waitFor("document.querySelector('.ext-dialog-input')", 8000))
   check(
     '输入框占位文字是「输入画布名称」',
@@ -503,17 +594,10 @@ async function main(): Promise<void> {
 
   console.log('\n【1a】同名画布在名称输入框内报错,不再弹通知')
   check('回到笔记', await clickTab('笔记'))
-  check('「+」点得开', await click('.line-plus'))
-  check(
-    '点「画布」',
-    await evalJs<boolean>(`(() => {
-      const el = [...document.querySelectorAll('.line-menu-item')]
-        .find(item => item.textContent?.trim() === '画布')
-      if (!el) return false
-      el.click()
-      return true
-    })()`)
-  )
+  check('「+」点得开', await clickPlus())
+  check('点「画布」', await clickLineCanvas())
+  check('再次弹出画布操作选择框', await waitFor("document.querySelector('.ext-dialog-list')", 8000))
+  check('选择「新建画布」', await pickDialogLabel('新建画布'))
   check('再次弹出名称输入框', await waitFor("document.querySelector('.ext-dialog-input')", 8000))
   check('输入已存在的名称', await fillInput('flow.svg'))
   check(
@@ -538,6 +622,254 @@ async function main(): Promise<void> {
   await sleep(200)
   check('取消后对话框关闭', await evalJs<boolean>("document.querySelector('.ext-dialog-input') === null"))
   check('回到画布标签', await clickTab('flow.svg'))
+
+  console.log('\n【1c】「插入画布」:弹出带预览的画布图库窗口,资产目录外先复制再插入')
+  check('回到笔记', await clickTab('笔记'))
+  check('「+」点得开', await clickPlus())
+  check('点「画布」', await clickLineCanvas())
+  check('弹出画布操作选择框', await waitFor("document.querySelector('.ext-dialog-list')", 8000))
+  const openCallsBefore = openDialogCalls.length
+  check('选择「插入画布」', await pickDialogLabel('插入画布'))
+  check(
+    '弹出画布图库窗口(不是系统文件选择框)',
+    await waitFor(
+      "(document.querySelector('.ext-dialog-title')?.textContent ?? '').includes('插入画布') && document.querySelector('.ext-dialog-gallery') && document.querySelectorAll('.ext-dialog-gallery-item').length >= 2",
+      8000
+    )
+  )
+  check(
+    '全程没有调用系统文件选择对话框',
+    openDialogCalls.length === openCallsBefore,
+    `calls=${openDialogCalls.length}`
+  )
+  check(
+    '资产目录里的画布排前面,仓库其它位置的画布也列出',
+    await evalJs<boolean>(`(() => {
+      const labels = [...document.querySelectorAll('.ext-dialog-gallery-item .ext-dialog-item-label')]
+        .map(el => el.textContent.trim())
+      return labels[0] === 'flow.svg' && labels.includes('foreign.svg')
+    })()`)
+  )
+  check(
+    '画布卡片包含预览图且加载成功',
+    await waitFor(`(() => {
+      const items = [...document.querySelectorAll('.ext-dialog-gallery-item')]
+      if (items.length === 0) return false
+      return items.every(item => {
+        const img = item.querySelector('.ext-dialog-gallery-preview img')
+        return !!img && img.complete && img.naturalWidth > 0
+      })
+    })()`, 8000)
+  )
+  check(
+    '图库卡片不显示悬停说明(title)',
+    await evalJs<boolean>(`(() => {
+      const items = [...document.querySelectorAll('.ext-dialog-gallery-item')]
+      return items.length > 0 && items.every(el => !el.hasAttribute('title'))
+    })()`)
+  )
+  check(
+    '图库弹窗尺寸放大',
+    await evalJs<boolean>(`(() => {
+      const rect = document.querySelector('.ext-dialog-gallery')?.getBoundingClientRect()
+      return !!rect && rect.width > 760 && rect.height > 420
+    })()`)
+  )
+  check(
+    '图库顶部有已关联/未关联颜色说明',
+    await evalJs<boolean>(`(() => {
+      const text = document.querySelector('.ext-dialog-gallery-hint')?.textContent ?? ''
+      return text.includes('已关联') && text.includes('未关联') && text.includes('滚轮缩放')
+    })()`)
+  )
+  check(
+    '已关联/未关联资产用颜色与标记区分',
+    await evalJs<boolean>(`(() => {
+      const find = label => [...document.querySelectorAll('.ext-dialog-gallery-item')]
+        .find(el => el.querySelector('.ext-dialog-item-label')?.textContent?.trim() === label)
+      const flow = find('flow.svg')
+      const foreign = find('foreign.svg')
+      if (!flow || !foreign) return false
+      const flowAccent = flow.classList.contains('ext-dialog-gallery-item-accent')
+      const foreignWarn = foreign.classList.contains('ext-dialog-gallery-item-warn')
+      const flowStatus = flow.querySelector('.ext-dialog-gallery-status.is-accent')?.textContent?.trim()
+      const foreignStatus = foreign.querySelector('.ext-dialog-gallery-status.is-warn')?.textContent?.trim()
+      const styleA = getComputedStyle(flow).borderColor
+      const styleB = getComputedStyle(foreign).borderColor
+      return flowAccent && foreignWarn && flowStatus === '已关联' && foreignStatus === '未关联' && styleA !== styleB
+    })()`)
+  )
+  check(
+    '右侧显示当前画布的大图预览',
+    await waitFor(`(() => {
+      const pane = document.querySelector('.ext-dialog-gallery-pane')
+      const img = pane?.querySelector('.ext-dialog-gallery-big')
+      const title = pane?.querySelector('.ext-dialog-gallery-pane-title')?.textContent?.trim()
+      return !!img && img.complete && img.naturalWidth > 0 && title === 'flow.svg'
+    })()`, 8000)
+  )
+  check(
+    '预览默认自适应居中(完整落在预览区内)',
+    await evalJs<boolean>(`(() => {
+      const stage = document.querySelector('.ext-dialog-gallery-stage')?.getBoundingClientRect()
+      const img = document.querySelector('.ext-dialog-gallery-big')?.getBoundingClientRect()
+      if (!stage || !img || img.width <= 0) return false
+      const within =
+        img.left >= stage.left - 1 &&
+        img.right <= stage.right + 1 &&
+        img.top >= stage.top - 1 &&
+        img.bottom <= stage.bottom + 1
+      const centerDx = Math.abs((img.left + img.right) / 2 - (stage.left + stage.right) / 2)
+      const centerDy = Math.abs((img.top + img.bottom) / 2 - (stage.top + stage.bottom) / 2)
+      return within && centerDx <= 2 && centerDy <= 2
+    })()`)
+  )
+  const beforeResize = await evalJs<{ width: number; height: number }>(`(() => {
+    const r = document.querySelector('.ext-dialog-gallery')?.getBoundingClientRect()
+    return { width: r?.width ?? 0, height: r?.height ?? 0 }
+  })()`)
+  await evalJs(`(() => {
+    const handle = document.querySelector('.ext-dialog-gallery-resize.is-se')
+    const dialog = document.querySelector('.ext-dialog-gallery')?.getBoundingClientRect()
+    if (!handle || !dialog) return false
+    handle.dispatchEvent(new PointerEvent('pointerdown', {
+      button: 0, clientX: dialog.right, clientY: dialog.bottom, bubbles: true, cancelable: true
+    }))
+    window.dispatchEvent(new PointerEvent('pointermove', {
+      clientX: dialog.right - 90, clientY: dialog.bottom - 70, bubbles: true
+    }))
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
+    return true
+  })()`)
+  await sleep(120)
+  const afterResize = await evalJs<{ width: number; height: number }>(`(() => {
+    const r = document.querySelector('.ext-dialog-gallery')?.getBoundingClientRect()
+    return { width: r?.width ?? 0, height: r?.height ?? 0 }
+  })()`)
+  check(
+    '拖动边框可调整图库窗口大小',
+    afterResize.width < beforeResize.width - 40 && afterResize.height < beforeResize.height - 30,
+    JSON.stringify({ beforeResize, afterResize })
+  )
+  check(
+    '鼠标移到预览图上浮出局部放大镜',
+    await evalJs<boolean>(`(() => {
+      const img = document.querySelector('.ext-dialog-gallery-big')
+      if (!img) return false
+      const r = img.getBoundingClientRect()
+      img.dispatchEvent(new MouseEvent('mousemove', {
+        clientX: r.left + r.width / 2,
+        clientY: r.top + r.height / 2,
+        bubbles: true
+      }))
+      return true
+    })()`) &&
+      (await waitFor(`(() => {
+        const loupe = document.querySelector('.ext-dialog-gallery-loupe')
+        if (!loupe) return false
+        const style = getComputedStyle(loupe)
+        return loupe.getBoundingClientRect().width === 180 &&
+          style.backgroundImage.includes('imark://img/') &&
+          style.backgroundSize !== 'auto'
+      })()`))
+  )
+  check(
+    '鼠标离开预览图后放大镜收起',
+    await evalJs<boolean>(`(() => {
+      document.querySelector('.ext-dialog-gallery-big')?.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }))
+      return true
+    })()`) && (await waitFor(`!document.querySelector('.ext-dialog-gallery-loupe')`))
+  )
+  const galleryZoomBefore = await evalJs<{ width: number; label: string }>(`(() => {
+    const img = document.querySelector('.ext-dialog-gallery-big')
+    return {
+      width: img?.getBoundingClientRect().width ?? 0,
+      label: document.querySelector('.ext-dialog-gallery-zoom')?.textContent?.trim() ?? ''
+    }
+  })()`)
+  await evalJs(`(() => {
+    document.querySelector('.ext-dialog-gallery-pane')?.dispatchEvent(
+      new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true })
+    )
+    return true
+  })()`)
+  await sleep(120)
+  const galleryZoomAfter = await evalJs<{ width: number; label: string }>(`(() => {
+    const img = document.querySelector('.ext-dialog-gallery-big')
+    return {
+      width: img?.getBoundingClientRect().width ?? 0,
+      label: document.querySelector('.ext-dialog-gallery-zoom')?.textContent?.trim() ?? ''
+    }
+  })()`)
+  check(
+    '在预览区滚动滚轮可缩放画布并显示比例',
+    galleryZoomBefore.label === '100%' &&
+      galleryZoomAfter.width > galleryZoomBefore.width + 0.5 &&
+      galleryZoomAfter.label.includes('%') &&
+      galleryZoomAfter.label !== galleryZoomBefore.label,
+    JSON.stringify({ galleryZoomBefore, galleryZoomAfter })
+  )
+  check('选择资产目录里的 flow.svg', await pickDialogLabel('flow.svg'))
+  check(
+    '插入后打开已有画布标签',
+    await waitFor("document.querySelector('.tab-active .tab-title')?.textContent?.includes('flow.svg')", 8000)
+  )
+  check('切回笔记保存', await clickTab('笔记'))
+  wc.send(IPC.MenuCommand, 'file:save')
+  await sleep(900)
+  const noteAfterExisting = await readFile(note, 'utf8')
+  check(
+    '笔记里再次插入指向资产目录画布的图片',
+    (noteAfterExisting.match(/!\[flow\]\(\.assets\/flow\.svg\)/g) ?? []).length >= 2,
+    noteAfterExisting.replace(/\n/g, '⏎')
+  )
+
+  check('「+」点得开', await clickPlus())
+  check('点「画布」', await clickLineCanvas())
+  check('弹出画布操作选择框', await waitFor("document.querySelector('.ext-dialog-list')", 8000))
+  check('选择「插入画布」', await pickDialogLabel('插入画布'))
+  check(
+    '再次弹出画布图库窗口',
+    await waitFor(
+      "(document.querySelector('.ext-dialog-title')?.textContent ?? '').includes('插入画布') && !!document.querySelector('.ext-dialog-gallery-item')",
+      8000
+    )
+  )
+  check('选择资产目录外的 foreign.svg', await pickDialogLabel('foreign.svg'))
+  const copiedForeign = join(vault, '.assets', 'foreign.svg')
+  check(
+    '目录外的画布被复制到 .assets',
+    await (async () => {
+      const until = Date.now() + 8000
+      while (Date.now() < until) {
+        if (existsSync(copiedForeign) && (await readFile(copiedForeign, 'utf8')) === FOREIGN_SVG) return true
+        await sleep(80)
+      }
+      return false
+    })(),
+    copiedForeign
+  )
+  check(
+    '插入后打开复制过去的画布标签',
+    await waitFor("document.querySelector('.tab-active .tab-title')?.textContent?.includes('foreign.svg')", 8000)
+  )
+  check('切回笔记保存', await clickTab('笔记'))
+  wc.send(IPC.MenuCommand, 'file:save')
+  await sleep(900)
+  const noteAfterOutside = await readFile(note, 'utf8')
+  check(
+    '笔记插入的是资产目录里的新路径',
+    noteAfterOutside.includes('![foreign](.assets/foreign.svg)'),
+    noteAfterOutside.replace(/\n/g, '⏎')
+  )
+  void service.executeCommand('idraw.canvas.open').catch(() => undefined)
+  check('重新打开画布弹出快速选择', await waitFor("document.querySelector('.ext-dialog-list')", 8000))
+  check('选择 flow.svg', await pickPath('.assets/flow.svg'))
+  check(
+    '回到 flow.svg 画布标签',
+    await waitFor("document.querySelector('.tab-active .tab-title')?.textContent?.includes('flow.svg')", 8000)
+  )
+  check('画布工具栏已加载', await waitForInFrame("document.querySelector('.canvas-toolbar')", 8000))
 
   console.log('\n【1b】工具栏精简为「插入」,分组形状浮层在上方展开')
   const toolbar = await inFrame<{
@@ -788,6 +1120,149 @@ async function main(): Promise<void> {
   check(
     '回到笔记标签',
     await waitFor("document.querySelector('.tab-active .tab-title')?.textContent === '笔记'")
+  )
+
+  console.log('\n【9】图片右上角修改画布名称:重命名 SVG 并同步笔记引用')
+  const renamed = join(vault, '.assets', 'flow-renamed.svg')
+  check(
+    '画布图片右上角有「修改画布名称」按钮',
+    await waitFor(
+      "[...document.querySelectorAll('.cm-md-image')].some(el => (el.querySelector('img')?.src || '').includes('flow.svg') && !!el.querySelector('.cm-md-svg-rename'))",
+      8000
+    )
+  )
+  check(
+    '点「修改画布名称」弹出名称输入框',
+    await evalJs<boolean>(`(() => {
+      const wrap = [...document.querySelectorAll('.cm-md-image')]
+        .find(el => (el.querySelector('img')?.src || '').includes('flow.svg'))
+      const btn = wrap?.querySelector('.cm-md-svg-rename')
+      if (!btn) return false
+      btn.click()
+      return true
+    })()`) && (await waitFor("document.querySelector('.ext-dialog-input')", 8000))
+  )
+  check(
+    '输入框默认填当前画布名(不含 .svg)',
+    (await evalJs<string>("document.querySelector('.ext-dialog-input')?.value ?? ''")) === 'flow'
+  )
+  check('输入新名称', await fillInput('flow-renamed.svg'))
+  await confirmDialog()
+  check(
+    '磁盘上改成了新文件名',
+    await (async () => {
+      const until = Date.now() + 8000
+      while (Date.now() < until) {
+        if (existsSync(renamed) && !existsSync(saved)) return true
+        await sleep(80)
+      }
+      return false
+    })(),
+    `${existsSync(renamed)} / ${existsSync(saved)}`
+  )
+  const noteAfterRename = await evalJs<string>(
+    "document.querySelector('.cm-content').cmTile.root.view.state.doc.toString()"
+  )
+  check(
+    '当前笔记里的图片链接与 alt 同步更新',
+    noteAfterRename.includes('![flow-renamed](.assets/flow-renamed.svg)') &&
+      !noteAfterRename.includes('flow.svg'),
+    JSON.stringify(noteAfterRename)
+  )
+  check(
+    '笔记里的图片改从新路径加载',
+    await waitFor(
+      "[...document.querySelectorAll('.cm-md-image img')].some(img => (img.src || '').includes('flow-renamed.svg') && img.complete && img.naturalWidth > 0)",
+      8000
+    )
+  )
+  check(
+    '命令已注册到扩展命令列表',
+    contribs.commands.some(item => item.command === 'idraw.canvas.rename')
+  )
+
+  console.log('\n【10】正文画布悬浮局部放大与删除画布')
+  check(
+    '正文画布上有「删除画布」按钮',
+    await evalJs<boolean>(`!![...document.querySelectorAll('.cm-md-image')]
+      .find(el => (el.querySelector('img')?.src || '').includes('flow-renamed.svg'))
+      ?.querySelector('.cm-md-svg-delete')`)
+  )
+  check(
+    '鼠标移到正文画布上浮出局部放大镜',
+    await evalJs<boolean>(`(() => {
+      const img = [...document.querySelectorAll('.cm-md-image img')]
+        .find(el => (el.src || '').includes('flow-renamed.svg'))
+      if (!img) return false
+      const r = img.getBoundingClientRect()
+      img.dispatchEvent(new MouseEvent('mousemove', {
+        clientX: r.left + r.width / 2,
+        clientY: r.top + r.height / 2,
+        bubbles: true
+      }))
+      return true
+    })()`) &&
+      (await waitFor(`(() => {
+        const loupe = document.querySelector('.cm-md-image-loupe')
+        if (!loupe || getComputedStyle(loupe).display === 'none') return false
+        const style = getComputedStyle(loupe)
+        return loupe.getBoundingClientRect().width === 180 &&
+          style.backgroundImage.includes('flow-renamed.svg')
+      })()`))
+  )
+  check(
+    '鼠标离开正文画布后放大镜收起',
+    await evalJs<boolean>(`(() => {
+      const img = [...document.querySelectorAll('.cm-md-image img')]
+        .find(el => (el.src || '').includes('flow-renamed.svg'))
+      img?.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }))
+      return true
+    })()`) &&
+      (await waitFor(`getComputedStyle(document.querySelector('.cm-md-image-loupe')).display === 'none'`))
+  )
+  check(
+    '点「删除画布」弹出确认框',
+    await evalJs<boolean>(`(() => {
+      const wrap = [...document.querySelectorAll('.cm-md-image')]
+        .find(el => (el.querySelector('img')?.src || '').includes('flow-renamed.svg'))
+      const btn = wrap?.querySelector('.cm-md-svg-delete')
+      if (!btn) return false
+      btn.click()
+      return true
+    })()`) && (await waitFor("document.querySelector('.ext-dialog-message')?.textContent?.includes('确定删除画布')", 8000))
+  )
+  check(
+    '确认框有「移到回收站」按钮',
+    await evalJs<boolean>(`[...document.querySelectorAll('.ext-dialog .line-dialog-btn')]
+      .some(el => el.textContent?.trim() === '移到回收站')`)
+  )
+  await evalJs(`(() => {
+    [...document.querySelectorAll('.ext-dialog .line-dialog-btn')]
+      .find(el => el.textContent?.trim() === '移到回收站')?.click()
+    return true
+  })()`)
+  check(
+    '画布文件被移到回收站(从磁盘移除)',
+    await (async () => {
+      const until = Date.now() + 8000
+      while (Date.now() < until) {
+        if (!existsSync(renamed)) return true
+        await sleep(80)
+      }
+      return false
+    })(),
+    renamed
+  )
+  check(
+    '笔记里指向已删除画布的引用被移除',
+    await waitFor(
+      "!document.querySelector('.cm-content').cmTile.root.view.state.doc.toString().includes('flow-renamed')",
+      8000
+    )
+  )
+  check(
+    '命令已注册到扩展命令列表',
+    contribs.commands.some(item => item.command === 'idraw.canvas.delete')
   )
 
   await shutdownExtensions()

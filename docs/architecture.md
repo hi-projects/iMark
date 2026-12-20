@@ -209,7 +209,7 @@ docs/                       本文档
 | 模块 | 职责 |
 |---|---|
 | `index.ts` | 启动编排、协议注册、扩展初始化、更新检查 |
-| `window.ts` | 窗口创建、Windows WCO 配色、任务栏 RelaunchCommand、脏检查关闭流程 |
+| `window.ts` | 窗口创建、Windows WCO 配色、任务栏 RelaunchCommand 与「新建应用（New Window）」显示名、脏检查关闭流程 |
 | `ipc.ts` | 文件、设置、仓库、样式、系统集成等 IPC |
 | `dataDir.ts` | 数据根解析、profile 槽位、safeStorage 密钥共享 |
 | `vault.ts` | 递归列出 md/markdown/mdown/txt；新建、重命名、回收站删除 |
@@ -220,9 +220,9 @@ docs/                       本文档
 | `userStyles.ts` | `css/` 目录读取、导入、`fs.watch` + 存在性看门狗 |
 | `menu.ts` | 原生菜单与扩展命令栏；重复快捷键去重 |
 | `openFile.ts` | 从 argv 提取待打开文件、暂存/取走 |
-| `launchArgs.ts` | `--new-window` 启动意图、AppUserModelID |
+| `launchArgs.ts` | `--new-window` 启动意图、AppUserModelID、`newWindowLauncher`（中键/右键菜单共用命令） |
 | `vaultHandoff.ts` | 多实例仓库占用与窗口聚焦 |
-| `system.ts` | Windows ProgID / 打开方式 / 任务栏 `.ico`；Linux xdg-mime |
+| `system.ts` | Windows ProgID / 打开方式 / 任务栏 `.ico`；Linux xdg-mime 与桌面动作（右键「新建窗口」） |
 | `appIcon.ts` / `iconData.ts` | 窗口图标路径解析；扩展图标转 data URL |
 | `extensions/` | 扩展系统（见 [插件系统架构](plugin-system.md)） |
 | `market/` | 市场客户端与安装流程（见 [插件系统架构](plugin-system.md)） |

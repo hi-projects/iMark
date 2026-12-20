@@ -35,3 +35,39 @@ export function managedImageRefs(text: string): Set<string> {
   }
   return refs
 }
+
+/** 文档里一处资产引用的命中位置(行 / 列都从 1 开始) */
+export interface AssetReferenceHit {
+  name: string
+  line: number
+  column: number
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * 在文档正文里找出所有指向给定资产文件名的引用位置。
+ *
+ * 按**裸文件名**扫描而不是解析 Markdown 语法:引用式图片、HTML `<img>`、
+ * 路径里的 `./`、`../.assets/` 写法都能覆盖。两侧用 Unicode 字母/数字/文件名
+ * 字符做边界,避免 `a.png` 误命中 `data.png` 或 `a.png.bak` 的一部分。
+ */
+export function findAssetReferences(text: string, names: string[]): AssetReferenceHit[] {
+  const unique = [...new Set(names.filter(Boolean))].sort((a, b) => b.length - a.length)
+  if (!text || unique.length === 0) return []
+  const pattern = new RegExp(
+    String.raw`(?<![\p{L}\p{N}_.-])(?:${unique.map(escapeRegExp).join('|')})(?![\p{L}\p{N}_.-])`,
+    'gu'
+  )
+  const hits: AssetReferenceHit[] = []
+  const lines = text.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const lineText = lines[i] ?? ''
+    for (const match of lineText.matchAll(pattern)) {
+      hits.push({ name: match[0], line: i + 1, column: (match.index ?? 0) + 1 })
+    }
+  }
+  return hits
+}

@@ -21,7 +21,7 @@
  */
 import { ChangeSet, type EditorState, type TransactionSpec } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
-import type { DocumentPosition } from '@shared/types'
+import type { DocumentPosition, SessionTabRef } from '@shared/types'
 import {
   applyWrapping,
   buildDocumentState,
@@ -112,9 +112,87 @@ function notifyDocumentEvent(event: TabDocumentEvent): void {
   }
 }
 
+// ---------- 会话标签顺序(文档页与扩展面板页混排) ----------
+
+/**
+ * 上次会话保存的完整标签顺序。恢复阶段用它决定新加入的文档/扩展标签插在哪里,
+ * 避免主进程恢复扩展面板与渲染层恢复文档谁先到达就把顺序颠倒。
+ * 正常用户操作(打开/关闭/拖动)后会重新同步成当前标签顺序。
+ */
+let desiredOrder: SessionTabRef[] = []
+
+function tabRefOf(tab: DocTab): SessionTabRef | null {
+  if (tab.kind === 'webview') {
+    return tab.panelId ? { kind: 'webview', id: tab.panelId } : null
+  }
+  return tab.filePath ? { kind: 'file', id: tab.filePath } : null
+}
+
+function sameTabRef(a: SessionTabRef | null, b: SessionTabRef | null): boolean {
+  return !!a && !!b && a.kind === b.kind && a.id === b.id
+}
+
+function orderFromTabs(): SessionTabRef[] {
+  const out: SessionTabRef[] = []
+  for (const tab of appStore.tabs) {
+    const ref = tabRefOf(tab)
+    if (ref) out.push(ref)
+  }
+  return out
+}
+
+function syncDesiredOrder(): void {
+  desiredOrder = orderFromTabs()
+}
+
+/** 当前真正显示的标签顺序(写设置用) */
+export function sessionTabOrder(): SessionTabRef[] {
+  return orderFromTabs()
+}
+
+/** 启动/恢复会话前载入上次保存的标签顺序,并让已在场的标签先按它排一次 */
+export function setSessionTabOrder(order: readonly SessionTabRef[]): void {
+  desiredOrder = []
+  for (const item of order) {
+    if (!item || typeof item.id !== 'string' || !item.id) continue
+    if (item.kind !== 'file' && item.kind !== 'webview') continue
+    desiredOrder.push({ kind: item.kind, id: item.id })
+  }
+  const ordered: DocTab[] = []
+  const used = new Set<DocTab>()
+  for (const entry of desiredOrder) {
+    const tab = appStore.tabs.find(t => !used.has(t) && sameTabRef(tabRefOf(t), entry))
+    if (tab) {
+      ordered.push(tab)
+      used.add(tab)
+    }
+  }
+  for (const tab of appStore.tabs) if (!used.has(tab)) ordered.push(tab)
+  if (ordered.some((tab, i) => appStore.tabs[i] !== tab)) appStore.tabs = ordered
+}
+
+/**
+ * 在期望顺序里给一个新标签找插入位置。
+ * found=false 表示期望顺序里没有它(新建/新打开的标签);index=null 表示有记录但
+ * 相邻的标签暂时都还没恢复,由调用方按默认位置放置,等邻居出现后再排。
+ */
+function desiredIndexFor(ref: SessionTabRef | null): { found: boolean; index: number | null } {
+  if (!ref) return { found: false, index: null }
+  const at = desiredOrder.findIndex(entry => sameTabRef(entry, ref))
+  if (at < 0) return { found: false, index: null }
+  for (let i = at - 1; i >= 0; i--) {
+    const index = appStore.tabs.findIndex(t => sameTabRef(tabRefOf(t), desiredOrder[i]!))
+    if (index >= 0) return { found: true, index: index + 1 }
+  }
+  for (let i = at + 1; i < desiredOrder.length; i++) {
+    const index = appStore.tabs.findIndex(t => sameTabRef(tabRefOf(t), desiredOrder[i]!))
+    if (index >= 0) return { found: true, index }
+  }
+  return { found: true, index: null }
+}
+
 let nextId = 1
-let metaTimer: ReturnType<typeof setTimeout> | undefined
-let outlineTimer: ReturnType<typeof setTimeout> | undefined
+let textRefreshTimer: ReturnType<typeof setTimeout> | undefined
 /** 恢复会话期间逐个建标签,别每一步都写一次 settings.json */
 let suspendingPersist = false
 /**
@@ -184,6 +262,8 @@ export interface AddTabOptions {
   index?: number
   /** 每建一个标签都写盘没必要;恢复会话时由调用方最后统一持久化 */
   persist?: boolean
+  /** 恢复会话时按上次保存的混排顺序插入;暂不覆盖期望顺序(扩展标签可能还没恢复) */
+  ordered?: boolean
 }
 
 /** 创建一个标签页(含它自己的 EditorState),默认立即激活 */
@@ -225,10 +305,16 @@ export function addTab(input: NewTabInput, opts?: AddTabOptions): DocTab {
   })
 
   const current = activeTab()
+  const ref: SessionTabRef | null = input.filePath
+    ? { kind: 'file', id: input.filePath }
+    : null
+  const ordered = opts?.ordered === true ? desiredIndexFor(ref) : null
   const at =
     opts?.index ??
+    ordered?.index ??
     (current ? appStore.tabs.findIndex(t => t.id === current.id) + 1 : appStore.tabs.length)
   appStore.tabs.splice(at, 0, tab)
+  if (!opts?.ordered || !ordered?.found) syncDesiredOrder()
 
   if (opts?.activate !== false) activateTab(tab.id, { persist: opts?.persist })
   if (opts?.persist !== false) persistSession()
@@ -243,6 +329,8 @@ export interface WebviewTabInput {
   dirty?: boolean
   /** 默认激活;恢复上次会话时传 false,不抢当前页 */
   activate?: boolean
+  /** 是否立刻写会话;恢复上次会话期间传 false,避免把尚未恢复的文档会话覆盖成空 */
+  persist?: boolean
 }
 
 /**
@@ -310,13 +398,17 @@ export function addWebviewTab(input: WebviewTabInput): DocTab {
     lines: 0,
     outline: []
   }
-  // 与「新建文件」一致：插在当前标签右边；面板是刚打开的，默认就该激活
+  // 恢复上次会话时按保存的混排顺序插入;普通新打开的面板仍插在当前标签右边
+  const ref: SessionTabRef = { kind: 'webview', id: input.panelId }
+  const ordered = desiredIndexFor(ref)
   const current = activeTab()
   const at =
-    current ? appStore.tabs.findIndex(t => t.id === current.id) + 1 : appStore.tabs.length
+    ordered.index ??
+    (current ? appStore.tabs.findIndex(t => t.id === current.id) + 1 : appStore.tabs.length)
   appStore.tabs.splice(at, 0, tab)
+  if (!ordered.found) syncDesiredOrder()
   if (input.activate !== false) activateTab(tab.id)
-  persistSession()
+  if (input.persist !== false) persistSession()
   return tab
 }
 
@@ -495,6 +587,10 @@ export function closeTabNow(id: string, opts?: { disposePanel?: boolean }): void
 
   appStore.tabs.splice(index, 1)
   runtime.delete(id)
+  const ref = tabRefOf(tab)
+  if (ref) {
+    desiredOrder = desiredOrder.filter(entry => !sameTabRef(entry, ref))
+  }
   // 关闭标签 = 关闭面板。面板自己 dispose（扩展主动关）时传 false，避免回声
   if (tab.kind === 'webview' && tab.panelId && opts?.disposePanel !== false) {
     notifyWebviewClose(tab.panelId)
@@ -524,10 +620,11 @@ export function deactivateToEmpty(): void {
  * 用户仍能看到它（与之前 overlay 面板跨仓库存在的行为一致）。真正要全部关掉
  * 走的是 `fileService.closeAllTabs`，那里会逐个 dispose 面板。
  */
-export function clearTabs(): void {
+export function clearTabs(opts?: { preserveOrder?: boolean }): void {
   clearTimers()
   const keep = appStore.tabs.filter(tab => tab.kind === 'webview')
   appStore.tabs = keep
+  if (!opts?.preserveOrder) syncDesiredOrder()
   appStore.activeTabId = null
   runtime.clear()
   const view = editorHolder.view
@@ -563,6 +660,7 @@ export function moveTab(draggedId: string, targetId: string, after: boolean): vo
   if (to < 0) to = appStore.tabs.length
   else if (after) to += 1
   appStore.tabs.splice(to, 0, tab)
+  syncDesiredOrder()
   persistSession()
 }
 
@@ -572,19 +670,19 @@ function stateOf(id: string): EditorState | null {
   return tabState(id)
 }
 
-function refreshMeta(id: string): void {
+/**
+ * 文本变化后的统计 / 脏标记 / 大纲统一刷新。
+ *
+ * 字数与大纲原来各排一个 250ms / 300ms 定时器,停顿后连续跑两次全文扫描;合并成
+ * 一次定时器 + 一次 state 查找,两个结果在同一帧内一起提交给 Vue。
+ */
+function refreshTabText(id: string): void {
   const tab = tabById(id)
   const state = stateOf(id)
   if (!tab || !state) return
   const text = state.doc.toString()
   Object.assign(tab, computeStats(text))
   tab.dirty = text !== tab.savedContent
-}
-
-function refreshOutline(id: string): void {
-  const tab = tabById(id)
-  const state = stateOf(id)
-  if (!tab || !state) return
   tab.outline = extractOutline(state)
   if (id === appStore.activeTabId && editorHolder.view) updateActiveOutline(editorHolder.view)
 }
@@ -623,8 +721,7 @@ export function applyTabChanges(
   const rt = runtime.get(id)
   if (!rt) return false
   rt.state = rt.state.update({ changes: set }).state
-  refreshMeta(id)
-  refreshOutline(id)
+  refreshTabText(id)
   return true
 }
 
@@ -646,10 +743,8 @@ export function updateTabState(id: string, spec: TransactionSpec): boolean {
 }
 
 function clearTimers(): void {
-  clearTimeout(metaTimer)
-  clearTimeout(outlineTimer)
-  metaTimer = undefined
-  outlineTimer = undefined
+  clearTimeout(textRefreshTimer)
+  textRefreshTimer = undefined
 }
 
 /**
@@ -680,10 +775,8 @@ export function handleEditorDocChange(_view: EditorView): void {
   // 但「刚敲完就关窗口/关标签」不能因为这段延迟而看不到改动。
   // 结算时如果撤销回了保存时的内容,会再改回 false。
   if (!tab.dirty) tab.dirty = true
-  clearTimeout(metaTimer)
-  clearTimeout(outlineTimer)
-  metaTimer = setTimeout(() => refreshMeta(id), 250)
-  outlineTimer = setTimeout(() => refreshOutline(id), 300)
+  clearTimeout(textRefreshTimer)
+  textRefreshTimer = setTimeout(() => refreshTabText(id), 300)
 }
 
 // ---------- 保存 / 外部重载 ----------
@@ -750,7 +843,10 @@ export function renameTabPaths(from: string, to: string, isDir: boolean): void {
       changed = true
     }
   }
-  if (changed) persistSession()
+  if (changed) {
+    syncDesiredOrder()
+    persistSession()
+  }
 }
 
 /**
@@ -794,6 +890,7 @@ export function sessionSnapshot(): {
   openFiles: string[]
   lastFile: string | null
   docPositions: Record<string, DocumentPosition>
+  tabOrder: SessionTabRef[]
 } {
   const openFiles = appStore.tabs
     .map(t => t.filePath)
@@ -804,7 +901,12 @@ export function sessionSnapshot(): {
     const position = positionOfTab(tab.id)
     if (position) docPositions[tab.filePath] = position
   }
-  return { openFiles, lastFile: activeTab()?.filePath ?? null, docPositions }
+  return {
+    openFiles,
+    lastFile: activeTab()?.filePath ?? null,
+    docPositions,
+    tabOrder: orderFromTabs()
+  }
 }
 
 /** 把当前标签会话写进 settings(openFiles + 当前页 lastFile + 各文件阅读位置),同一任务内只写一次 */

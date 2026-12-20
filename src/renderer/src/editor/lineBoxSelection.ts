@@ -22,6 +22,8 @@ interface Band {
 }
 
 interface LineBands {
+  left: number
+  right: number
   contentTop: number
   bounds: Band[]
 }
@@ -32,19 +34,82 @@ function px(value: string): number {
   return Number.isFinite(n) ? n : 0
 }
 
-/** 一行(可能是软换行后的多视觉行)的行盒带,视口坐标 */
-function lineBands(el: HTMLElement, defaultLineHeight: number): LineBands | null {
-  const rect = el.getBoundingClientRect()
-  const cs = getComputedStyle(el)
-  const contentTop = rect.top + px(cs.borderTopWidth) + px(cs.paddingTop)
-  const contentBottom = rect.bottom - px(cs.borderBottomWidth) - px(cs.paddingBottom)
-  const height = contentBottom - contentTop
-  if (height <= 0.5) return null
+interface LineStyle {
+  borderTop: number
+  paddingTop: number
+  borderBottom: number
+  paddingBottom: number
+  lineHeight: number
+  trimTop: boolean
+  trimBottom: boolean
+}
 
-  let lh = parseFloat(cs.lineHeight)
+/**
+ * 行元素的样式度量缓存:
+ * 拖选时每一帧都重画选区,但换行 / 行距 / 裁边 / padding 在光标拖选的同一份
+ * 布局里不会变;getComputedStyle 是每帧每个可见行都要付的固定成本。按
+ * (doc, cmTile, className, 高度, 布局代次) 缓存,布局 / 类名 / 文档变化即失效。
+ */
+let geometryEpoch = 0
+const lineStyleCache = new WeakMap<
+  HTMLElement,
+  { doc: unknown; tile: unknown; epoch: number; className: string; height: number; style: LineStyle }
+>()
+
+function lineStyleOf(el: HTMLElement, rect: DOMRect, doc: unknown): LineStyle {
+  const tile = (el as unknown as { cmTile?: unknown }).cmTile
+  const className = el.className
+  const hit = lineStyleCache.get(el)
+  if (
+    hit &&
+    hit.doc === doc &&
+    hit.tile === tile &&
+    hit.epoch === geometryEpoch &&
+    hit.className === className &&
+    Math.abs(hit.height - rect.height) < 0.01
+  ) {
+    return hit.style
+  }
+  const cs = getComputedStyle(el)
+  const trimProp = (cs.getPropertyValue('text-box-trim') || '').toLowerCase()
+  const style: LineStyle = {
+    borderTop: px(cs.borderTopWidth),
+    paddingTop: px(cs.paddingTop),
+    borderBottom: px(cs.borderBottomWidth),
+    paddingBottom: px(cs.paddingBottom),
+    lineHeight: parseFloat(cs.lineHeight),
+    trimTop:
+      trimProp.includes('trim-start') ||
+      trimProp.includes('trim-both') ||
+      el.classList.contains('cm-md-para-trim-top'),
+    trimBottom:
+      trimProp.includes('trim-end') ||
+      trimProp.includes('trim-both') ||
+      el.classList.contains('cm-md-para-trim-bottom')
+  }
+  lineStyleCache.set(el, { doc, tile, epoch: geometryEpoch, className, height: rect.height, style })
+  return style
+}
+
+/** 一行(可能是软换行后的多视觉行)的行盒带,视口坐标 */
+function lineBands(
+  el: HTMLElement,
+  defaultLineHeight: number,
+  doc: unknown
+): LineBands {
+  const rect = el.getBoundingClientRect()
+  const style = lineStyleOf(el, rect, doc)
+  const left = rect.left
+  const right = rect.right
+  const contentTop = rect.top + style.borderTop + style.paddingTop
+  const contentBottom = rect.bottom - style.borderBottom - style.paddingBottom
+  const height = contentBottom - contentTop
+  if (height <= 0.5) return { left, right, contentTop, bounds: [] }
+
+  let lh = style.lineHeight
   if (!Number.isFinite(lh) || lh <= 0) lh = defaultLineHeight
   if (!Number.isFinite(lh) || lh <= 0) {
-    return { contentTop, bounds: [{ top: contentTop, bottom: contentBottom }] }
+    return { left, right, contentTop, bounds: [{ top: contentTop, bottom: contentBottom }] }
   }
 
   const n = Math.max(1, Math.ceil((height - 0.1) / lh))
@@ -58,15 +123,8 @@ function lineBands(el: HTMLElement, defaultLineHeight: number): LineBands | null
    * 行元素内容区的高度 = N 个完整行高 N*lh 减去被裁掉的半行距;反推每侧
    * 裁掉多少,再把第一/最后一个视觉行盒补回完整行高。
    */
-  const trimProp = (cs.getPropertyValue('text-box-trim') || '').toLowerCase()
-  const trimTop =
-    trimProp.includes('trim-start') ||
-    trimProp.includes('trim-both') ||
-    el.classList.contains('cm-md-para-trim-top')
-  const trimBottom =
-    trimProp.includes('trim-end') ||
-    trimProp.includes('trim-both') ||
-    el.classList.contains('cm-md-para-trim-bottom')
+  const trimTop = style.trimTop
+  const trimBottom = style.trimBottom
   const trims = (trimTop ? 1 : 0) + (trimBottom ? 1 : 0)
   const extra = Math.max(0, n * lh - height)
   const halfLead = trims > 0 ? extra / trims : 0
@@ -80,7 +138,7 @@ function lineBands(el: HTMLElement, defaultLineHeight: number): LineBands | null
     if (next > y + 0.5) bounds.push({ top: y, bottom: next })
     y = next
   }
-  return { contentTop: start, bounds }
+  return { left, right, contentTop: start, bounds }
 }
 
 interface LineGeom {
@@ -90,34 +148,77 @@ interface LineGeom {
 }
 
 interface Geometry {
-  bands: Band[]
-  byLine: Map<number, LineGeom>
+  /** 按需量某一行(首次调用才读 rect/样式并计算行盒带) */
+  lineGeom(n: number): LineGeom | null
+  /** 全部可见行的行盒带(仅 widget 行回退 CM 整块选区时需要) */
+  allBands(): Band[]
   widgetLines: Set<number>
 }
 
+/**
+ * DOM 行元素 → 行号缓存。
+ *
+ * 拖选时每一帧都会重算选区图层,但可见行的 DOM 元素与行号在同一次文档版本里
+ * 不变;按 (doc, cmTile) 缓存,避免每个 mousemove 都对 40 个可见行重跑
+ * posAtDOM。文档变化(Tile 重建)或元素被复用给别的行时自动失效。
+ */
+const lineNumberCache = new WeakMap<
+  HTMLElement,
+  { doc: unknown; tile: unknown; num: number }
+>()
+
+function cachedLineNumber(view: EditorView, el: HTMLElement, doc: EditorView['state']['doc']): number {
+  const tile = (el as unknown as { cmTile?: unknown }).cmTile
+  const hit = lineNumberCache.get(el)
+  if (hit && hit.doc === doc && hit.tile === tile) return hit.num
+  const num = doc.lineAt(view.posAtDOM(el, 0)).number
+  lineNumberCache.set(el, { doc, tile, num })
+  return num
+}
+
 function collectGeometry(view: EditorView): Geometry {
-  const bands: Band[] = []
-  const byLine = new Map<number, LineGeom>()
   const widgetLines = new Set<number>()
+  const elByNum = new Map<number, HTMLElement>()
   const doc = view.state.doc
   const lines = view.contentDOM.querySelectorAll<HTMLElement>('.cm-line')
   for (const el of lines) {
-    const info = lineBands(el, view.defaultLineHeight)
-    const bounds = info ? info.bounds : []
-    if (bounds.length) bands.push(...bounds)
     const isWidget = /(?:^|\s)cm-md-[^\s]*(?:host|void)(?:\s|$)/.test(el.className)
     try {
-      const pos = view.posAtDOM(el, 0)
-      const num = doc.lineAt(pos).number
+      const num = cachedLineNumber(view, el, doc)
       if (isWidget) widgetLines.add(num)
-      const rect = el.getBoundingClientRect()
-      byLine.set(num, { left: rect.left, right: rect.right, bounds })
+      elByNum.set(num, el)
     } catch {
       /* 视口之外 / 已卸载的行 */
     }
   }
-  bands.sort((a, b) => a.top - b.top)
-  return { bands, byLine, widgetLines }
+  const geomCache = new Map<number, LineGeom | null>()
+  let allBandsCache: Band[] | null = null
+  return {
+    lineGeom(n) {
+      if (geomCache.has(n)) return geomCache.get(n) ?? null
+      const el = elByNum.get(n)
+      if (!el) {
+        geomCache.set(n, null)
+        return null
+      }
+      const info = lineBands(el, view.defaultLineHeight, doc)
+      const geom = { left: info.left, right: info.right, bounds: info.bounds }
+      geomCache.set(n, geom)
+      return geom
+    },
+    allBands() {
+      if (allBandsCache) return allBandsCache
+      const bands: Band[] = []
+      for (const el of elByNum.values()) {
+        const info = lineBands(el, view.defaultLineHeight, doc)
+        if (info.bounds.length) bands.push(...info.bounds)
+      }
+      bands.sort((a, b) => a.top - b.top)
+      allBandsCache = bands
+      return bands
+    },
+    widgetLines
+  }
 }
 
 function overlapLength(a: Band, top: number, bottom: number): number {
@@ -186,6 +287,9 @@ const lineBoxSelectionLayer = layer({
   above: false,
   class: 'cm-selectionLayer',
   update(update) {
+    if (update.docChanged || update.viewportChanged || update.geometryChanged) {
+      geometryEpoch += 1
+    }
     return update.docChanged || update.selectionSet || update.viewportChanged
   },
   markers(view) {
@@ -205,7 +309,8 @@ const lineBoxSelectionLayer = layer({
         : sRect.right - view.scrollDOM.clientWidth * view.scaleX) -
       view.scrollDOM.scrollLeft * view.scaleX
     const baseTop = sRect.top - view.scrollDOM.scrollTop * view.scaleY
-    const { bands, byLine, widgetLines } = collectGeometry(view)
+    const geom = collectGeometry(view)
+    const { widgetLines } = geom
     const markers: LayerMarker[] = []
     const doc = view.state.doc
     /*
@@ -217,7 +322,7 @@ const lineBoxSelectionLayer = layer({
      *   - 换行符本身不画,结构空行不画。
      * 渲染态块级 widget(宿主行 / void 行)仍交回 CodeMirror 原有整块选区逻辑。
      */
-    const push = (list: readonly RectangleMarker[]): void => {
+    const push = (list: readonly RectangleMarker[], bands: Band[]): void => {
       for (const m of list) {
         for (const adjusted of adjustMarker(m, bands, baseTop, 'cm-selectionBackground')) {
           markers.push(adjusted)
@@ -236,7 +341,7 @@ const lineBoxSelectionLayer = layer({
         }
       }
       if (fallback) {
-        push(RectangleMarker.forRange(view, 'cm-selectionBackground', r))
+        push(RectangleMarker.forRange(view, 'cm-selectionBackground', r), geom.allBands())
         continue
       }
       for (let n = first; n <= last; n++) {
@@ -245,15 +350,15 @@ const lineBoxSelectionLayer = layer({
         const to = Math.min(r.to, line.to)
         if (to <= from) continue
         if (from === line.from && to === line.to) {
-          const geom = byLine.get(n)
-          if (geom) {
-            for (const b of geom.bounds) {
+          const lineGeom = geom.lineGeom(n)
+          if (lineGeom) {
+            for (const b of lineGeom.bounds) {
               markers.push(
                 new RectangleMarker(
                   'cm-selectionBackground',
-                  geom.left - baseLeft,
+                  lineGeom.left - baseLeft,
                   b.top - baseTop,
-                  geom.right - geom.left,
+                  lineGeom.right - lineGeom.left,
                   b.bottom - b.top
                 )
               )
@@ -261,12 +366,14 @@ const lineBoxSelectionLayer = layer({
           }
           continue
         }
+        const lineGeom = geom.lineGeom(n)
         push(
           RectangleMarker.forRange(
             view,
             'cm-selectionBackground',
             EditorSelection.range(from, to)
-          )
+          ),
+          lineGeom ? lineGeom.bounds : []
         )
       }
     }

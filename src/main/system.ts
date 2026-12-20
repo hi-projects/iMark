@@ -25,13 +25,14 @@
 
 import { app, nativeImage, shell } from 'electron'
 import { execFile } from 'node:child_process'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { promisify } from 'node:util'
+import { TextDecoder, promisify } from 'node:util'
 import type { DefaultEditorStatus } from '@shared/types'
 import { appIconPng } from './appIcon'
 import { dataRoot } from './dataDir'
+import { NEW_WINDOW_FLAG } from './launchArgs'
 
 const run = promisify(execFile)
 
@@ -239,17 +240,77 @@ export function taskbarIconPath(): string | null {
   return taskbarIcon ?? null
 }
 
+/**
+ * Windows 控制台代码页 → TextDecoder 的编码名。
+ *
+ * reg.exe 写到管道里的是**当前控制台 OEM 代码页**的字节,不是 UTF-8;简中系统
+ * 是 936(GBK)。以前按 UTF-8 解码,注册表里本地化的默认值占位符
+ * `(数值未设置)` 会变成一串乱码显示在「当前默认程序」后面。
+ */
+const REG_CODEPAGE_ENCODINGS: Record<number, string> = {
+  932: 'shift_jis',
+  936: 'gbk',
+  949: 'euc-kr',
+  950: 'big5',
+  1250: 'windows-1250',
+  1251: 'windows-1251',
+  1252: 'windows-1252',
+  54936: 'gb18030',
+  65001: 'utf-8'
+}
+
+export function regOutputEncodingLabel(codepage: number): string {
+  return REG_CODEPAGE_ENCODINGS[codepage] ?? 'windows-1252'
+}
+
+let regDecoderPromise: Promise<TextDecoder> | null = null
+
+async function regOutputDecoder(): Promise<TextDecoder> {
+  regDecoderPromise ??= (async () => {
+    let label = 'windows-1252'
+    try {
+      // 不可以用 `chcp` 猜:输出本身也是 OEM 编码,但末尾的代码页数字是 ASCII
+      const chcp =
+        process.env.SystemRoot !== undefined
+          ? join(process.env.SystemRoot, 'System32', 'chcp.com')
+          : 'chcp.com'
+      const { stdout } = await run(chcp, [], { windowsHide: true, encoding: 'buffer' })
+      const m = /(\d{3,5})\s*$/.exec(stdout.toString('latin1').trimEnd())
+      if (m) label = regOutputEncodingLabel(Number(m[1]))
+    } catch {
+      /* 拿不到代码页就按西欧单字节兜底;ASCII 的 ProgID 不受影响 */
+    }
+    return new TextDecoder(label)
+  })()
+  return regDecoderPromise
+}
+
+/**
+ * 解析 `reg query` 的文本输出。
+ *
+ * 除了转码,还要把 `reg query ... /ve` 在默认值未设置时打印的本地化占位符
+ * (`(value not set)` / `(数值未设置)`)当成 null —— 否则界面会把它当成当前
+ * 默认程序显示出来。
+ */
+export function parseRegQueryOutput(stdout: string, name: string | null): string | null {
+  for (const line of stdout.split(/\r?\n/)) {
+    const m = line.match(/^\s+(.+?)\s+REG_(?:SZ|EXPAND_SZ|NONE)\s*(.*)$/)
+    if (!m) continue
+    if (name !== null && m[1] !== name) continue
+    const data = m[2]!.trim()
+    if (name === null && /^\(.*\)$/.test(data)) return null
+    return data
+  }
+  return null
+}
+
 /** 用 reg.exe 读一个值;键不存在是**正常状态**(第一次用的人),返回 null */
 async function regGet(key: string, name: string | null): Promise<string | null> {
   const args = name === null ? ['query', key, '/ve'] : ['query', key, '/v', name]
   try {
-    const { stdout } = await run('reg.exe', args, { windowsHide: true })
-    for (const line of stdout.split(/\r?\n/)) {
-      const m = line.match(/^\s+(.+?)\s+REG_(?:SZ|EXPAND_SZ|NONE)\s*(.*)$/)
-      if (!m) continue
-      if (name === null || m[1] === name) return m[2]!.trim()
-    }
-    return null
+    const { stdout } = await run('reg.exe', args, { windowsHide: true, encoding: 'buffer' })
+    const text = (await regOutputDecoder()).decode(stdout)
+    return parseRegQueryOutput(text, name)
   } catch {
     return null
   }
@@ -334,9 +395,14 @@ function linuxSandboxed(): boolean {
   return Boolean(process.env.FLATPAK_ID || process.env.SNAP || process.env.SNAP_NAME)
 }
 
+/** 用户级 XDG 数据目录;同名 .desktop 写在这里会覆盖系统级条目 */
+function xdgDataHome(): string {
+  return process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share')
+}
+
 /** XDG 规定的数据目录,按优先级排序(先出现的 .desktop 同 ID 覆盖后面的) */
 function xdgDataDirs(): string[] {
-  const home = process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share')
+  const home = xdgDataHome()
   const system = (process.env.XDG_DATA_DIRS || '/usr/local/share:/usr/share')
     .split(':')
     .map(dir => dir.trim())
@@ -351,6 +417,8 @@ interface LinuxDesktopEntry {
   exec: string
   /** `Name=`(用于显示「当前默认程序」;没有就退回 id) */
   name: string
+  /** 这个条目实际来自哪个 XDG 目录;验收里手搭的列表可以没有 */
+  file?: string
 }
 
 /** 从 .desktop 文件里取 `[Desktop Entry]` 组的 Exec / Name */
@@ -390,8 +458,9 @@ async function linuxDesktopEntries(): Promise<LinuxDesktopEntry[]> {
       if (!id.endsWith('.desktop') || seen.has(id)) continue
       seen.add(id)
       try {
-        const text = await readFile(join(root, 'applications', id), 'utf8')
-        entries.push({ id, ...parseDesktopEntry(text) })
+        const file = join(root, 'applications', id)
+        const text = await readFile(file, 'utf8')
+        entries.push({ id, ...parseDesktopEntry(text), file })
       } catch {
         // 读不了就当没有:一次权限问题不该让整张列表消失
       }
@@ -419,6 +488,149 @@ export function ownDesktopEntry(
     if (entries.some(e => e.id === id)) return id
   }
   return null
+}
+
+/** Linux 桌面右键菜单「新建窗口」的动作名(freedesktop Desktop Entry 规范的 Actions) */
+export const LINUX_NEW_WINDOW_ACTION = 'NewWindow'
+export const LINUX_NEW_WINDOW_TITLE = '新建窗口'
+
+/** Exec 里需要加引号保留原样的字符(空白与 shell/桌面规范保留符) */
+const DESKTOP_EXEC_RESERVED = /[\s"'`\\<>~|&;$*?#()]/
+
+/**
+ * 按 Desktop Entry 规范给 Exec 行里的**一个参数**加引号。
+ * 普通的绝对路径不加引号,保持条目可读;含空格等字符时加双引号,
+ * 引号内的 `"` `` ` `` `$` `\` 用反斜杠转义。
+ */
+export function desktopExecArg(arg: string): string {
+  // 规范里 Exec 的 `%` 是字段代码前缀,字面量要写成 `%%`
+  const encoded = arg.replace(/%/g, '%%')
+  if (!DESKTOP_EXEC_RESERVED.test(arg)) return encoded
+  return `"${encoded.replace(/([\\"`$])/g, '\\$1')}"`
+}
+
+/**
+ * 把「新建窗口」动作合进一份 .desktop 文本(纯函数,便于逐条验收)。
+ *
+ * 做的事情:
+ *   - 主条目 `[Desktop Entry]` 的 `Actions=` 确保包含 `NewWindow`(已有的其他
+ *     动作保留,不会把别的动作挤掉);
+ *   - 去掉旧的 `[Desktop Action NewWindow]` 组再重新生成,重复执行结果一致;
+ *   - 动作标题用「新建窗口」,Main 条目的 Icon 若存在则沿用;
+ *   - Exec 指向给定可执行路径 + `--new-window`(与任务栏中键同一信号);
+ *   - 保留原文件的换行风格与其他分组/键值。找不到 `[Desktop Entry]` 组时原样返回。
+ */
+export function withNewWindowAction(text: string, execPath: string): string {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  const lines = text.replace(/\r\n/g, '\n').split('\n')
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  if (!lines.some(l => l.trim() === '[Desktop Entry]')) return text
+
+  const actionHeader = `[Desktop Action ${LINUX_NEW_WINDOW_ACTION}]`
+  const cleaned: string[] = []
+  for (let i = 0; i < lines.length; ) {
+    if (lines[i]!.trim() === actionHeader) {
+      i += 1
+      while (i < lines.length && !lines[i]!.trim().startsWith('[')) i += 1
+      continue
+    }
+    cleaned.push(lines[i]!)
+    i += 1
+  }
+  while (cleaned.length > 0 && cleaned[cleaned.length - 1]!.trim() === '') cleaned.pop()
+
+  const start = cleaned.findIndex(l => l.trim() === '[Desktop Entry]')
+  if (start < 0) return text
+  let end = cleaned.length
+  for (let i = start + 1; i < cleaned.length; i++) {
+    if (cleaned[i]!.trim().startsWith('[')) {
+      end = i
+      break
+    }
+  }
+  while (end > start + 1 && cleaned[end - 1]!.trim() === '') end -= 1
+
+  let icon = ''
+  let actionsIndex = -1
+  for (let i = start + 1; i < end; i++) {
+    const line = cleaned[i]!.trim()
+    if (!icon && line.startsWith('Icon=')) icon = line.slice('Icon='.length).trim()
+    if (line.startsWith('Actions=')) actionsIndex = i
+  }
+  if (actionsIndex >= 0) {
+    const raw = cleaned[actionsIndex]!.slice(cleaned[actionsIndex]!.indexOf('=') + 1).trim()
+    const actions = raw
+      .split(';')
+      .map(a => a.trim())
+      .filter(Boolean)
+    if (!actions.includes(LINUX_NEW_WINDOW_ACTION)) actions.push(LINUX_NEW_WINDOW_ACTION)
+    cleaned[actionsIndex] = `Actions=${actions.join(';')};`
+  } else {
+    cleaned.splice(end, 0, `Actions=${LINUX_NEW_WINDOW_ACTION};`)
+  }
+
+  if (cleaned[cleaned.length - 1]?.trim() !== '') cleaned.push('')
+  cleaned.push(
+    actionHeader,
+    `Name=${LINUX_NEW_WINDOW_TITLE}`,
+    ...(icon ? [`Icon=${icon}`] : []),
+    `Exec=${desktopExecArg(execPath)} ${NEW_WINDOW_FLAG}`
+  )
+  return `${cleaned.join(eol)}${eol}`
+}
+
+/**
+ * Linux 任务栏/程序坞右键菜单里的「新建窗口」。
+ *
+ * freedesktop Desktop Entry 规范用主条目的 `Actions=` 加若干
+ * `[Desktop Action <名>]` 组声明图标上的快捷动作;GNOME(Ubuntu Dock /
+ * Dash to Dock)、KDE Plasma、Xfce、Cinnamon 等桌面环境都从 .desktop 文件读取并
+ * 画进右键菜单(Electron 没有跨平台 API,这是 Linux 桌面层唯一支持的机制)。
+ *
+ * 由应用自己在用户级 XDG 目录写一份同名覆盖条目,而不是只在打包配置里写死
+ * Exec:deb 的程序在 /opt/iMark/imark,AppImage 的实际路径取决于用户把它放在
+ * 哪儿(且必须执行 .AppImage 本体,不是临时挂载点里的二进制)。用户级同名条目按
+ * XDG 规则覆盖系统级条目,deb / AppImage / 各种整合方式都能拿到正确的可执行
+ * 路径;系统级条目(包管理的文件)不动。开发版(未打包)不参与,免得把本机已安装
+ * 的 iMark 条目覆盖成 electron.exe。Flatpak/Snap 沙箱里写不到宿主机的目录,
+ * 同样跳过(那是打包方在清单里声明桌面动作的事)。
+ *
+ * 失败只是没有右键菜单项,不抛错、不影响启动。
+ */
+export async function ensureLinuxNewWindowAction(): Promise<string | null> {
+  if (process.platform !== 'linux' || !app.isPackaged || linuxSandboxed()) return null
+  const execPath = process.env.APPIMAGE || process.execPath
+  if (!execPath) return null
+  try {
+    const entries = await linuxDesktopEntries()
+    const id = ownDesktopEntry(entries, [
+      process.execPath,
+      app.getAppPath(),
+      process.env.APPIMAGE ?? ''
+    ])
+    if (!id) return null
+    const own = entries.find(e => e.id === id)
+    if (!own?.file) return null
+    let text: string
+    try {
+      text = await readFile(own.file, 'utf8')
+    } catch {
+      return null
+    }
+    const target = join(xdgDataHome(), 'applications', id)
+    const next = withNewWindowAction(text, execPath)
+    if (next === text) return own.file === target ? target : null
+    if (own.file !== target) await mkdir(dirname(target), { recursive: true })
+    // 多个窗口同时启动时可能一起走到这里;先写临时文件再改名,
+    // 桌面环境任何时候读到的都是完整条目而不是写了一半的文件
+    const tmp = `${target}.${process.pid}.tmp`
+    await writeFile(tmp, next, 'utf8')
+    await rename(tmp, target)
+    return target
+  } catch (err) {
+    console.warn('[iMark] 写入 Linux 桌面动作失败:', err)
+    return null
+  }
 }
 
 function errorMessage(err: unknown): string {

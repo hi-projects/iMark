@@ -7,6 +7,7 @@ import { basename, stripMarkdownExt, toEol } from '../utils/text'
 import { isInside } from '../utils/paths'
 import { renderHtml } from './exportHtml'
 import { notifyError } from './notice'
+import { askTabCloseConfirm } from './tabCloseConfirm'
 import { takePastedImages } from './pastedImages'
 import { api } from './api'
 import {
@@ -20,6 +21,7 @@ import {
   persistSession,
   replaceTabDocument,
   setSessionPersistSuspended,
+  setSessionTabOrder,
   setTabPath,
   tabById,
   tabByPath,
@@ -162,8 +164,10 @@ export async function openFileViaDialog(): Promise<void> {
  */
 export async function restoreSession(
   vaultPath: string,
-  settings: Pick<Settings, 'lastFile' | 'openFiles' | 'docPositions'>
+  settings: Pick<Settings, 'lastFile' | 'openFiles' | 'docPositions' | 'tabOrder'>
 ): Promise<void> {
+  // 先载入上次会话的完整混排顺序(含扩展标签);后面文档/扩展标签谁先恢复都按它落位
+  setSessionTabOrder(settings.tabOrder ?? [])
   let lastFile = settings.lastFile
   const remembered = settings.openFiles.filter(p => isInside(vaultPath, p))
   if (!lastFile) {
@@ -196,7 +200,7 @@ export async function restoreSession(
       return
     }
 
-    clearTabs()
+    clearTabs({ preserveOrder: true })
     const order: string[] = []
     for (const p of remembered) if (!order.includes(p)) order.push(p)
     if (!order.includes(lastFile)) order.push(lastFile)
@@ -220,7 +224,7 @@ export async function restoreSession(
           eol: read.eol,
           position: settings.docPositions?.[path] ?? null
         },
-        { activate: false, index: appStore.tabs.length, persist: false }
+        { activate: false, persist: false, ordered: true }
       )
     }
 
@@ -424,11 +428,35 @@ export async function exportHtmlForPath(path: string, fileName: string): Promise
 
 // ---------- 关闭 ----------
 
+/**
+ * 扩展标签(画布等)保存:通过 webview 消息转发 file:save 命令,
+ * 等扩展把标签报回干净状态;超时或失败则保持标签打开。
+ */
+async function saveWebviewTab(tab: DocTab): Promise<boolean> {
+  if (!tab.panelId) return true
+  api.sendExtensionMessage({
+    type: 'webview.message',
+    panelId: tab.panelId,
+    message: { type: 'imark:command', command: 'file:save' }
+  })
+  const until = Date.now() + 8000
+  while (Date.now() < until) {
+    await new Promise(resolve => setTimeout(resolve, 80))
+    const current = tabById(tab.id)
+    if (!current || !current.dirty) return true
+  }
+  return false
+}
+
 /** 脏标签关闭前的确认;返回 false = 用户取消(或保存失败) */
 async function confirmDiscardTab(tab: DocTab): Promise<boolean> {
-  // 扩展标签的脏标记由扩展维护，关闭确认也由扩展在“面板被 dispose”时处理
-  // （iDraw 会把未保存画布写成恢复文件），iMark 不弹自己的另存为
-  if (tab.kind === 'webview' || !tab.dirty) return true
+  if (!tab.dirty) return true
+  if (tab.kind === 'webview') {
+    const choice = await askTabCloseConfirm(tab.fileName)
+    if (choice === 'cancel') return false
+    if (choice === 'save') return saveWebviewTab(tab)
+    return true
+  }
   const choice = await api.confirmDiscard(tab.fileName)
   if (choice === 'cancel') return false
   if (choice === 'save') return saveTab(tab.id)

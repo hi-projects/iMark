@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { Brush, Cpu, Info, PackageCheck, Palette, RotateCcw, Settings2, Store, TextCursorInput, X } from 'lucide-vue-next'
+import { Brush, Cpu, Images, Info, PackageCheck, Palette, RotateCcw, Settings2, Store, TextCursorInput, X } from 'lucide-vue-next'
 import HelpTip from './HelpTip.vue'
 import { computed } from 'vue'
 import type { AutoSaveMode } from '@shared/types'
@@ -44,6 +44,7 @@ import PluginIcon from './plugins/PluginIcon.vue'
 import ExtensionSettings from './plugins/ExtensionSettings.vue'
 import SystemSettings from './SystemSettings.vue'
 import AboutSettings from './AboutSettings.vue'
+import AssetsSettings from './AssetsSettings.vue'
 import UserStyleSettings from './UserStyleSettings.vue'
 import SpacingSettings from './SpacingSettings.vue'
 import SettingsSelect from './SettingsSelect.vue'
@@ -84,6 +85,7 @@ const title = computed(() => {
   if (settingsNav.page === 'editor') return '编辑器'
   if (settingsNav.page === 'system') return '系统'
   if (settingsNav.page === 'about') return '关于'
+  if (settingsNav.page === 'assets') return '资产管理'
   if (settingsNav.page === 'plugin') return selectedExtension.value?.descriptor.displayName ?? '扩展'
   return '外观'
 })
@@ -245,6 +247,8 @@ function openMarket(): void {
 /** Esc 关闭:捕获阶段先于 CodeMirror 处理,面板打开时不会被编辑器吃掉 */
 function onKeydown(e: KeyboardEvent): void {
   if (e.key === 'Escape' && appStore.settingsOpen) {
+    // 资产管理页的确认框自己处理 Esc,不能顺手把整个设置面板关掉
+    if (document.querySelector('.assets-confirm-mask')) return
     e.preventDefault()
     e.stopPropagation()
     closeSettings()
@@ -536,6 +540,14 @@ onBeforeUnmount(() => {
         </button>
         <button
           class="settings-nav-item"
+          :class="{ 'settings-nav-active': settingsNav.page === 'assets' }"
+          @click="settingsNav.page = 'assets'"
+        >
+          <Images :size="15" />
+          <span>资产管理</span>
+        </button>
+        <button
+          class="settings-nav-item"
           :class="{ 'settings-nav-active': settingsNav.page === 'system' }"
           @click="settingsNav.page = 'system'"
         >
@@ -643,6 +655,9 @@ onBeforeUnmount(() => {
 
         <div v-else-if="settingsNav.page === 'about'" class="settings-body">
           <AboutSettings />
+        </div>
+        <div v-else-if="settingsNav.page === 'assets'" class="settings-body">
+          <AssetsSettings />
         </div>
 
         <div v-else-if="settingsNav.page === 'editor'" class="settings-body">

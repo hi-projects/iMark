@@ -8,7 +8,7 @@ import type {
 } from '@shared/types'
 import { appStore, type SwitcherMode, type VaultFileRef } from '../stores/app'
 import { closeAllTabsForSwitch, openFileByPath, restoreSession } from './fileService'
-import { clearTabs, closeDeletedPath, renameTabPaths } from './tabs'
+import { clearTabs, closeDeletedPath, renameTabPaths, sessionTabOrder } from './tabs'
 import { isInside, joinPath, relativeTo, replaceName } from '../utils/paths'
 import { notifyError, pushNotice } from './notice'
 import { api } from './api'
@@ -238,7 +238,12 @@ export async function showVaultPicker(): Promise<void> {
   // 恢复一批用户在界面上已经关掉的文档。调用方负责先处理脏文档。
   clearTabs()
   appStore.view = 'picker'
-  await api.saveSettings({ lastFile: null, openFiles: [], docPositions: {} })
+  await api.saveSettings({
+    lastFile: null,
+    openFiles: [],
+    docPositions: {},
+    tabOrder: sessionTabOrder()
+  })
 }
 
 /**
@@ -281,7 +286,7 @@ export async function setSkipVaultPicker(skip: boolean): Promise<void> {
  */
 export async function restoreLastDocument(
   vaultPath: string,
-  settings: Pick<Settings, 'lastFile' | 'openFiles' | 'docPositions'>
+  settings: Pick<Settings, 'lastFile' | 'openFiles' | 'docPositions' | 'tabOrder'>
 ): Promise<void> {
   await restoreSession(vaultPath, settings)
 }

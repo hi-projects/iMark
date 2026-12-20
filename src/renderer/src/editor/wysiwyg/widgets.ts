@@ -7,9 +7,11 @@ import { mathForKatex } from '../math'
 import { fillEquationNumbers } from '../mathNumbering'
 import { renderInline } from './inline'
 import { mermaidErrorMessage, renderMermaid, type MermaidTheme } from '../../services/mermaid'
-import { runExtensionCommand } from '../../services/extensionService'
-import { copyText } from '../../utils/clipboard'
+import { extensionById, runExtensionCommand } from '../../services/extensionService'
+import { copyRichText, copyText } from '../../utils/clipboard'
 import { formatWidthsDirective, normalizeWidths } from '../../services/tableWidths'
+import { formatImageWidthDirective, imageSizeAttr } from '../imageSize'
+import { api } from '../../services/api'
 
 /** 单元格对齐方式,取自 GFM 分隔行里的冒号;null = 文档没声明,交给 CSS */
 export type TableAlign = 'left' | 'center' | 'right' | null
@@ -159,7 +161,10 @@ export class CheckboxWidget extends WidgetType {
     box.addEventListener('click', e => {
       e.preventDefault()
       view.dispatch({
-        changes: { from: this.pos, to: this.pos + this.len, insert: this.checked ? '[ ]' : '[x]' }
+        changes: { from: this.pos, to: this.pos + this.len, insert: this.checked ? '[ ]' : '[x]' },
+        // 复选框接管了点击,CodeMirror 不会自己更新选区;把光标放到复选框所在位置,
+        // 否则点击前停在图片 / 公式 / 图表源码里的旧选区会让那些块一直保持源码态
+        selection: { anchor: this.pos }
       })
     })
     return box
@@ -178,21 +183,73 @@ const IMAGE_RETRY_DELAY_MS = 200
  * 本地 SVG 图片的绝对路径;远程 / data 图片没有可交给画布编辑的文件。
  * `resolveImageSrc` 生成的本地图片 URL 是 `imark://img/<encodeURIComponent(绝对路径)>`。
  */
-function localSvgPath(src: string): string | null {
+function localImagePathFromSrc(src: string): string | null {
   const prefix = 'imark://img/'
   if (!src.startsWith(prefix)) return null
-  let path = ''
   try {
-    path = decodeURIComponent(src.slice(prefix.length))
+    return decodeURIComponent(src.slice(prefix.length))
   } catch {
     return null
   }
-  return /\.svg$/i.test(path) ? path : null
+}
+
+function localSvgPath(src: string): string | null {
+  const path = localImagePathFromSrc(src)
+  return path && /\.svg$/i.test(path) ? path : null
+}
+
+/**
+ * 当前渲染态里活着的本地图片 → 重新读盘回调。
+ *
+ * iDraw 独立应用保存画布后磁盘文件变了,主进程 watcher 推来路径,
+ * 这里让对应的 `<img>` 换查询串重新加载,不需要源码态/渲染态来回切。
+ */
+const localImageReloaders = new Map<string, Set<() => void>>()
+let imageChangeSubscribed = false
+
+function localImageWatchKey(path: string): string {
+  return path.replace(/\\/g, '/').toLowerCase()
+}
+
+function registerLocalImageReloader(path: string, reload: () => void): () => void {
+  if (!imageChangeSubscribed) {
+    imageChangeSubscribed = true
+    api.onImageChanged(changed => {
+      const set = localImageReloaders.get(localImageWatchKey(changed))
+      if (!set) return
+      for (const fn of [...set]) fn()
+    })
+  }
+  const key = localImageWatchKey(path)
+  let set = localImageReloaders.get(key)
+  if (!set) {
+    set = new Set()
+    localImageReloaders.set(key, set)
+    api.watchImage(path)
+  }
+  set.add(reload)
+  return () => {
+    const current = localImageReloaders.get(key)
+    if (!current) return
+    current.delete(reload)
+    if (current.size === 0) {
+      localImageReloaders.delete(key)
+      api.unwatchImage(path)
+    }
+  }
 }
 
 /** 图片右上角「在画布中打开」的铅笔图标 */
 const SVG_EDIT_ICON =
   '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>'
+
+/** 图片右上角「修改画布名称」的文件改名图标 */
+const SVG_RENAME_ICON =
+  '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v9.34"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10.378 12.622a1 1 0 0 1 3 3.003L8.36 20.637a2 2 0 0 1-.854.506l-2.867.837a.5.5 0 0 1-.62-.62l.836-2.869a2 2 0 0 1 .506-.853z"/></svg>'
+
+/** 图片右上角「删除画布」的垃圾桶图标 */
+const SVG_DELETE_ICON =
+  '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>'
 
 /**
  * 本地图片的加载版本号。
@@ -203,17 +260,151 @@ const SVG_EDIT_ICON =
  */
 let imageLoadVersion = 0
 
-/** 图片:光标在节点内时显示原始语法,节点外渲染真图。点击交给 CM(映射到节点边缘 → 触发显形) */
+/* ---------- 画布悬浮局部放大镜(正文里本地 SVG 画布) ---------- */
+
+const IMAGE_LOUPE_SIZE = 180
+const IMAGE_LOUPE_DEFAULT_ZOOM = 3
+const IMAGE_LOUPE_MIN_ZOOM = 1.5
+const IMAGE_LOUPE_MAX_ZOOM = 6
+
+/** 是否启用画布悬浮局部放大:来自 iDraw 扩展设置,默认开启 */
+function canvasLoupeEnabled(): boolean {
+  const raw = extensionById('idraw.canvas')?.config['idraw.canvas.loupeEnabled']
+  return raw !== false
+}
+
+/** 局部放大倍数:来自 iDraw 扩展设置 idraw.canvas.loupeZoom,缺省 3 倍 */
+function canvasLoupeZoom(): number {
+  const raw = extensionById('idraw.canvas')?.config['idraw.canvas.loupeZoom']
+  const num = typeof raw === 'number' ? raw : Number(raw)
+  if (!Number.isFinite(num)) return IMAGE_LOUPE_DEFAULT_ZOOM
+  return Math.min(IMAGE_LOUPE_MAX_ZOOM, Math.max(IMAGE_LOUPE_MIN_ZOOM, num))
+}
+let imageLoupeEl: HTMLElement | null = null
+let imageLoupeDismissBound = false
+
+function ensureImageLoupe(): HTMLElement {
+  if (!imageLoupeEl || !imageLoupeEl.isConnected) {
+    const el = document.createElement('div')
+    el.className = 'cm-md-image-loupe'
+    el.setAttribute('aria-hidden', 'true')
+    document.body.appendChild(el)
+    imageLoupeEl = el
+  }
+  if (!imageLoupeDismissBound) {
+    imageLoupeDismissBound = true
+    window.addEventListener('scroll', hideImageLoupe, true)
+  }
+  return imageLoupeEl
+}
+
+function hideImageLoupe(): void {
+  if (imageLoupeEl) imageLoupeEl.style.display = 'none'
+}
+
+function showImageLoupe(img: HTMLImageElement, e: MouseEvent): void {
+  if (!canvasLoupeEnabled() || !img.isConnected || img.naturalWidth <= 0) {
+    hideImageLoupe()
+    return
+  }
+  const rect = img.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) {
+    hideImageLoupe()
+    return
+  }
+  const x = e.clientX - rect.left
+  const y = e.clientY - rect.top
+  if (x < 0 || y < 0 || x > rect.width || y > rect.height) {
+    hideImageLoupe()
+    return
+  }
+  const src = img.currentSrc || img.src
+  if (!src) {
+    hideImageLoupe()
+    return
+  }
+  const el = ensureImageLoupe()
+  const size = IMAGE_LOUPE_SIZE
+  const zoom = canvasLoupeZoom()
+  let left = e.clientX + 40
+  if (left + size > window.innerWidth - 8) left = e.clientX - size - 40
+  left = Math.max(8, Math.min(left, Math.max(8, window.innerWidth - size - 8)))
+  let top = e.clientY - size / 2
+  top = Math.max(8, Math.min(top, Math.max(8, window.innerHeight - size - 8)))
+  el.style.left = `${left}px`
+  el.style.top = `${top}px`
+  el.style.backgroundImage = `url("${src.replace(/"/g, '%22')}")`
+  el.style.backgroundSize = `${rect.width * zoom}px ${rect.height * zoom}px`
+  el.style.backgroundPosition = `${-(x * zoom - size / 2)}px ${-(y * zoom - size / 2)}px`
+  el.style.display = 'block'
+}
+
+/**
+ * 图片加载完成后量到的显示尺寸(含上下 margin 的 wrap 外框)。
+ *
+ * 源码态切回渲染态时 ImageWidget 会重新创建,`<img>` 在磁盘图片异步读回来之前
+ * 是 0×0,行高先塌成一行再瞬间撑开 —— 用户看到的就是一次闪烁/跳动。记住上次
+ * 的真实尺寸,新 widget 先按这个尺寸占位,加载完成后再交还给正常的 CSS 约束。
+ */
+const imageDisplaySizes = new Map<string, { w: number; h: number }>()
+
+function imageDisplayKey(src: string, width: number | null): string {
+  return width == null ? src : `${src}|width=${width}`
+}
+
+/** 图片缩放落盘后的清理回调(widget DOM 被移除时取消待提交的定时器) */
+const imageZoomCleanups = new WeakMap<HTMLElement, () => void>()
+
+let persistImageSizeChain: Promise<void> = Promise.resolve()
+
+/**
+ * 缩放尺寸写回 Markdown 后立即静默写盘(不依赖是否开启自动保存),
+ * 这样下次打开、或者鼠标移走后,画布/图片都还是缩放后的大小。
+ */
+function persistActiveNoteToDisk(): void {
+  persistImageSizeChain = persistImageSizeChain
+    .then(async () => {
+      const [{ activeTab }, fileService] = await Promise.all([
+        import('../../stores/app'),
+        import('../../services/fileService')
+      ])
+      const tab = activeTab()
+      if (!tab || tab.kind !== 'markdown' || !tab.filePath) return
+      await fileService.writeTabInPlace(tab.id, tab.filePath)
+    })
+    .catch(err => {
+      console.error('[iMark] 保存图片缩放尺寸失败:', err)
+    })
+}
+
+/**
+ * 图片:光标在节点内时显示原始语法,节点外渲染真图。
+ *
+ * 点击渲染图统一进入源码态,并把光标固定放在图片语法末尾 —— 不再交给
+ * CodeMirror 按点击坐标映射:同一张图点左边/中间/右边会落到路径里的不同
+ * 位置,编辑时每次都要重新找光标。点击右侧空白区域由 build.ts 的 mousedown
+ * 拦下,避免把光标落进源码末尾后面又翻回渲染态。
+ */
 export class ImageWidget extends WidgetType {
   constructor(
     readonly src: string,
-    readonly alt: string
+    readonly alt: string,
+    readonly from: number,
+    readonly to: number,
+    /** 文档里持久化的显示宽度(px);null = 按 CSS 默认上限显示 */
+    readonly width: number | null = null
   ) {
     super()
   }
 
   eq(other: ImageWidget): boolean {
-    return other.src === this.src && other.alt === this.alt
+    return (
+      other.src === this.src &&
+      other.alt === this.alt &&
+      other.from === this.from &&
+      other.to === this.to &&
+      other.width === this.width
+    )
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -221,57 +412,316 @@ export class ImageWidget extends WidgetType {
     wrap.className = 'cm-md-image cm-md-widget'
     const img = document.createElement('img')
     const local = this.src.startsWith('imark://')
+    const initialWidth = this.width
+    if (initialWidth != null) {
+      wrap.classList.add('cm-md-image-sized')
+      img.style.width = `${initialWidth}px`
+    }
+    // 缓存过显示尺寸就先占位,避免 `<img>` 还没读完时行高塌陷再弹开
+    const cachedSize = imageDisplaySizes.get(imageDisplayKey(this.src, initialWidth))
+    if (cachedSize) {
+      wrap.style.width = `${cachedSize.w}px`
+      wrap.style.height = `${cachedSize.h}px`
+    }
+    const releasePlaceholder = (): void => {
+      if (wrap.style.width || wrap.style.height) {
+        wrap.style.width = ''
+        wrap.style.height = ''
+      }
+    }
     // 见 imageLoadVersion:本地图片每次出现都当新内容去读
-    const initial = local ? `${this.src}?v=${++imageLoadVersion}` : this.src
-    img.src = initial
+    let loadBase = local ? `${this.src}?v=${++imageLoadVersion}` : this.src
+    let loadGeneration = 0
+    let retries = 0
+    const clearErrorLabel = (): void => {
+      for (const el of wrap.querySelectorAll('.cm-md-image-error-label')) el.remove()
+    }
+    const startLoad = (url: string, resetRetries = true): void => {
+      loadGeneration += 1
+      if (resetRetries) retries = 0
+      loadBase = url
+      img.src = url
+    }
+    startLoad(loadBase)
     if (this.alt) {
       img.alt = this.alt
-      img.title = this.alt
     }
-    let retries = 0
     img.addEventListener('load', () => {
       wrap.classList.add('cm-md-image-loaded')
       wrap.classList.remove('cm-md-image-error')
+      clearErrorLabel()
+      releasePlaceholder()
+      // 立即量一次:后台标签 / ResizeObserver 回调迟到时也要把尺寸记下来,
+      // 否则下一次从源码态切回来仍然没有占位尺寸
+      if (wrap.isConnected) {
+        const rect = wrap.getBoundingClientRect()
+        if (rect.width > 0 && rect.height > 0) {
+          imageDisplaySizes.set(imageDisplayKey(this.src, initialWidth), {
+            w: rect.width,
+            h: rect.height
+          })
+        }
+      }
     })
     img.addEventListener('error', () => {
       // 撤销删除时文件是异步搬回来的:本地图片在最初两秒里重试,
       // 而不是把第一次「文件还没到位」当成永久失败。加查询串是为了绕开失败缓存。
       if (local && retries < IMAGE_RETRY_LIMIT) {
         retries += 1
+        const generation = loadGeneration
+        const retryUrl = `${loadBase}&retry=${retries}`
         setTimeout(() => {
-          if (img.isConnected) img.src = `${initial}&retry=${retries}`
+          if (img.isConnected && generation === loadGeneration) {
+            loadGeneration += 1
+            img.src = retryUrl
+          }
         }, IMAGE_RETRY_DELAY_MS)
         return
       }
+      releasePlaceholder()
       wrap.classList.add('cm-md-image-error')
+      clearErrorLabel()
       const label = document.createElement('span')
+      label.className = 'cm-md-image-error-label'
       label.textContent = this.alt || this.src
       wrap.appendChild(label)
     })
     wrap.appendChild(img)
 
-    // 本地 SVG 右上角给一个入口:直接交给 iDraw 打开,接着编辑。
+    /*
+     * 渲染态悬浮滚轮缩放:图片(包括 .svg 画布)按实际渲染尺寸等比放大/缩小,
+     * 不是 transform 叠在正文上面。改的是 img 的布局宽高并放开 max-width/max-height,
+     * 后面的正文会正常让出空间;CodeMirror 通过 ResizeObserver 重新量行高。
+     *
+     * 缩放结果不是临时预览:滚轮停下/鼠标移出时把宽度写回图片后的
+     * `{width=...}` 属性并立即静默写盘,下次打开仍是这个大小;源码态也能看到/编辑它。
+     */
+    const zoomBadge = document.createElement('span')
+    zoomBadge.className = 'cm-md-image-zoom-badge'
+    zoomBadge.setAttribute('aria-hidden', 'true')
+    wrap.appendChild(zoomBadge)
+    let zoom = 1
+    let baseSize: { w: number; h: number } | null = null
+    let persistTimer: ReturnType<typeof setTimeout> | null = null
+    const clearPersistTimer = (): void => {
+      if (persistTimer) {
+        clearTimeout(persistTimer)
+        persistTimer = null
+      }
+    }
+    const restoreBaseLayout = (): void => {
+      if (initialWidth != null) {
+        wrap.classList.add('cm-md-image-sized')
+        img.style.width = `${initialWidth}px`
+        img.style.height = ''
+      } else {
+        wrap.classList.remove('cm-md-image-sized')
+        img.style.width = ''
+        img.style.height = ''
+      }
+    }
+    const finishLiveZoom = (): void => {
+      zoom = 1
+      baseSize = null
+      wrap.classList.remove('cm-md-image-zooming')
+      zoomBadge.textContent = ''
+      restoreBaseLayout()
+    }
+    const persistZoom = (): void => {
+      clearPersistTimer()
+      if (!baseSize || zoom === 1) return
+      if (!wrap.isConnected || !view.dom.isConnected) return
+      const nextWidth = Math.max(1, Math.round(baseSize.w * zoom))
+      if (initialWidth != null && nextWidth === Math.round(initialWidth)) {
+        finishLiveZoom()
+        return
+      }
+      const doc = view.state.doc
+      if (this.to < 0 || this.to > doc.length) return
+      // 新 widget 建出来时先用当前缩放后的占位尺寸,避免图片重新加载时行高跳一下
+      const currentWrap = wrap.getBoundingClientRect()
+      imageDisplaySizes.set(imageDisplayKey(this.src, nextWidth), {
+        w: currentWrap.width,
+        h: currentWrap.height
+      })
+      const existing = imageSizeAttr(doc, this.to)
+      const insert = formatImageWidthDirective(nextWidth)
+      const changes = existing
+        ? { from: existing.from, to: existing.to, insert }
+        : { from: this.to, insert }
+      finishLiveZoom()
+      view.dispatch({ changes, userEvent: 'input' })
+      persistActiveNoteToDisk()
+    }
+    const schedulePersist = (): void => {
+      clearPersistTimer()
+      persistTimer = setTimeout(() => {
+        persistTimer = null
+        persistZoom()
+      }, 600)
+    }
+    const applyZoom = (next: number): void => {
+      const clamped = Math.min(8, Math.max(0.25, next))
+      const normalized = Math.abs(clamped - 1) < 0.005 ? 1 : clamped
+      if (normalized === zoom) return
+      if (normalized === 1) {
+        finishLiveZoom()
+        return
+      }
+      if (!baseSize) {
+        const w = img.offsetWidth
+        const h = img.offsetHeight
+        if (w <= 0 || h <= 0) return
+        baseSize = { w, h }
+      }
+      zoom = normalized
+      wrap.classList.add('cm-md-image-zooming')
+      img.style.width = `${(baseSize.w * zoom).toFixed(2)}px`
+      img.style.height = `${(baseSize.h * zoom).toFixed(2)}px`
+      zoomBadge.textContent = `${Math.round(zoom * 100)}%`
+    }
+    wrap.addEventListener(
+      'wheel',
+      e => {
+        if (!wrap.classList.contains('cm-md-image-loaded')) return
+        hideImageLoupe()
+        // 悬停在图片上时滚轮归缩放使用,不滚动编辑器
+        e.preventDefault()
+        e.stopPropagation()
+        const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1
+        const delta = e.deltaY * unit
+        if (!delta) return
+        applyZoom(zoom * Math.exp(-delta * 0.0015))
+        if (baseSize && zoom !== 1) schedulePersist()
+      },
+      { passive: false }
+    )
+    wrap.addEventListener('mouseleave', () => {
+      hideImageLoupe()
+      if (baseSize) persistZoom()
+    })
+
+    // 本地 SVG 右上角给三个入口:在画布中打开、修改画布名称、删除画布。
+    let hideActionsCleanup: (() => void) | null = null
     // 远程 SVG 没有本地文件可开;普通 SVG 在画布里是只读预览。
     const svgPath = localSvgPath(this.src)
     if (svgPath) {
-      const edit = document.createElement('button')
-      edit.type = 'button'
-      edit.className = 'cm-md-svg-edit'
-      edit.title = '在画布中打开'
-      edit.setAttribute('aria-label', '在画布中打开')
-      edit.innerHTML = SVG_EDIT_ICON
-      // 别让编辑器把这次点击当成「进入图片源码」
-      edit.addEventListener('mousedown', e => {
-        e.preventDefault()
-        e.stopPropagation()
-      })
-      edit.addEventListener('click', e => {
-        e.preventDefault()
-        e.stopPropagation()
-        void runExtensionCommand('idraw.canvas.open', [{ path: svgPath }], 'action')
-      })
-      wrap.appendChild(edit)
+      wrap.classList.add('cm-md-image-canvas')
+      const actions = document.createElement('span')
+      actions.className = 'cm-md-svg-actions'
+      let hideActionsTimer: ReturnType<typeof setTimeout> | null = null
+      let actionsTracking = false
+      const clearHideActionsTimer = (): void => {
+        if (hideActionsTimer) {
+          clearTimeout(hideActionsTimer)
+          hideActionsTimer = null
+        }
+      }
+      const stopActionsTracking = (): void => {
+        if (!actionsTracking) return
+        actionsTracking = false
+        document.removeEventListener('mousemove', onDocMouseMove, true)
+      }
+      const hideActions = (): void => {
+        clearHideActionsTimer()
+        stopActionsTracking()
+        wrap.classList.remove('cm-md-image-actions-visible')
+      }
+      const nearActionsZone = (e: MouseEvent): boolean => {
+        const imgRect = img.getBoundingClientRect()
+        const actionsRect = actions.getBoundingClientRect()
+        if (imgRect.width <= 0 || imgRect.height <= 0 || actionsRect.width <= 0) return false
+        const margin = 28
+        const left = Math.min(imgRect.left, actionsRect.left) - margin
+        const right = Math.max(imgRect.right, actionsRect.right) + margin
+        const top = Math.min(imgRect.top, actionsRect.top) - margin
+        const bottom = Math.max(imgRect.bottom, actionsRect.bottom) + margin
+        return (
+          e.clientX >= left &&
+          e.clientX <= right &&
+          e.clientY >= top &&
+          e.clientY <= bottom
+        )
+      }
+      const showActions = (): void => {
+        clearHideActionsTimer()
+        wrap.classList.add('cm-md-image-actions-visible')
+        if (!actionsTracking) {
+          actionsTracking = true
+          document.addEventListener('mousemove', onDocMouseMove, true)
+        }
+      }
+      const scheduleHideActions = (): void => {
+        clearHideActionsTimer()
+        hideActionsTimer = setTimeout(() => {
+          hideActionsTimer = null
+          hideActions()
+        }, 360)
+      }
+      const onDocMouseMove = (e: MouseEvent): void => {
+        if (nearActionsZone(e)) showActions()
+        else if (hideActionsTimer === null) scheduleHideActions()
+      }
+      img.addEventListener('mouseenter', showActions)
+      img.addEventListener('mouseleave', scheduleHideActions)
+      actions.addEventListener('mouseenter', showActions)
+      actions.addEventListener('mouseleave', scheduleHideActions)
+      hideActionsCleanup = hideActions
+      const addAction = (
+        className: string,
+        title: string,
+        icon: string,
+        command: string
+      ): void => {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = className
+        button.title = title
+        button.setAttribute('aria-label', title)
+        button.innerHTML = icon
+        // 别让编辑器把这次点击当成「进入图片源码」
+        button.addEventListener('mousedown', e => {
+          e.preventDefault()
+          e.stopPropagation()
+        })
+        button.addEventListener('click', e => {
+          e.preventDefault()
+          e.stopPropagation()
+          void runExtensionCommand(command, [{ path: svgPath }], 'action')
+        })
+        actions.appendChild(button)
+      }
+      addAction('cm-md-svg-edit', '在画布中打开', SVG_EDIT_ICON, 'idraw.canvas.open')
+      addAction(
+        'cm-md-svg-rename',
+        '修改画布名称',
+        SVG_RENAME_ICON,
+        'idraw.canvas.rename'
+      )
+      addAction('cm-md-svg-delete', '删除画布', SVG_DELETE_ICON, 'idraw.canvas.delete')
+      wrap.appendChild(actions)
+      // 鼠标悬停在画布上时:浮出局部放大镜,显示指针附近的放大内容
+      img.addEventListener('mousemove', e => showImageLoupe(img, e))
+      img.addEventListener('mouseleave', hideImageLoupe)
     }
+
+    // 点击图片本体(不是右上角按钮):进入源码态,光标固定落在语法末尾
+    wrap.addEventListener('mousedown', e => {
+      if (e.button !== 0) return
+      hideImageLoupe()
+      if (e.target instanceof Element && e.target.closest('button, .cm-md-svg-actions')) return
+      e.preventDefault()
+      e.stopPropagation()
+      // 进入源码态前先把当前缩放尺寸落盘,别把刚滚出来的大小丢掉
+      if (baseSize) persistZoom()
+      // 拦下冒泡后 build.ts 的 mousedown 收不到,正在编辑的表格单元格要自己先收尾
+      endTableCellEditing()
+      view.focus()
+      view.dispatch({
+        selection: { anchor: this.to },
+        scrollIntoView: true
+      })
+    })
 
     /*
      * 图片尺寸是异步落定的(加载完成、失败重试、画布保存后重读),而行高缓存
@@ -279,15 +729,49 @@ export class ImageWidget extends WidgetType {
      * 先按旧高度落在图片的位置上,等测量完成再被挪到正确位置 —— 看上去就是
      * 「在画布位置闪一下」。ResizeObserver 在尺寸真正变化后补一次测量。
      */
-    const observer = new ResizeObserver(() => remeasureWidget(view))
+    const observer = new ResizeObserver(() => {
+      if (
+        wrap.classList.contains('cm-md-image-loaded') &&
+        !wrap.classList.contains('cm-md-image-zooming')
+      ) {
+        const rect = wrap.getBoundingClientRect()
+        if (rect.width > 0 && rect.height > 0) {
+          imageDisplaySizes.set(imageDisplayKey(this.src, initialWidth), {
+            w: rect.width,
+            h: rect.height
+          })
+        }
+      }
+      remeasureWidget(view)
+    })
     observer.observe(wrap)
     resizeObservers.set(wrap, observer)
+
+    // 本地图片文件在磁盘上变化(iDraw 保存画布等):直接重新读盘,不切源码态
+    const reloadFromDisk = (): void => {
+      if (!wrap.isConnected || !local) return
+      clearPersistTimer()
+      if (baseSize || zoom !== 1) finishLiveZoom()
+      wrap.classList.remove('cm-md-image-error')
+      clearErrorLabel()
+      startLoad(`${this.src}?v=${++imageLoadVersion}`)
+    }
+    const localPath = localImagePathFromSrc(this.src)
+    const releaseWatch = localPath ? registerLocalImageReloader(localPath, reloadFromDisk) : null
+    imageZoomCleanups.set(wrap, () => {
+      clearPersistTimer()
+      hideImageLoupe()
+      hideActionsCleanup?.()
+      releaseWatch?.()
+    })
     return wrap
   }
 
   destroy(dom: HTMLElement): void {
     resizeObservers.get(dom)?.disconnect()
     resizeObservers.delete(dom)
+    imageZoomCleanups.get(dom)?.()
+    imageZoomCleanups.delete(dom)
   }
 
   ignoreEvent(): boolean {
@@ -433,9 +917,9 @@ interface TableEditRange {
   colTo: number
 }
 
-/** 围绕表格的浮动控件(插行/删行/插列/删列/选整表/删整表/整表对齐) */
+/** 围绕表格的浮动控件(插行/删行/插列/删列/复制整表/删整表/整表对齐) */
 interface TableControls {
-  selectTable: HTMLButtonElement
+  copyTable: HTMLButtonElement
   deleteTable: HTMLButtonElement
   rowDeletes: HTMLButtonElement[]
   /** 下标 = 在这一**模型行**之后插入(0 是表头) */
@@ -1263,25 +1747,45 @@ function remeasureWidget(view: EditorView): void {
   })
 }
 
-/** 垃圾桶图标:内置 SVG,不依赖字体里有没有对应字形 */
-function trashIcon(): SVGSVGElement {
+/** 内置 SVG 图标:不依赖字体里有没有对应字形 */
+function svgIcon(body: string, size = 14): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg'
   const svg = document.createElementNS(ns, 'svg')
   svg.setAttribute('viewBox', '0 0 24 24')
-  svg.setAttribute('width', '14')
-  svg.setAttribute('height', '14')
+  svg.setAttribute('width', String(size))
+  svg.setAttribute('height', String(size))
   svg.setAttribute('fill', 'none')
   svg.setAttribute('stroke', 'currentColor')
   svg.setAttribute('stroke-width', '2')
   svg.setAttribute('stroke-linecap', 'round')
   svg.setAttribute('stroke-linejoin', 'round')
   svg.setAttribute('aria-hidden', 'true')
-  svg.innerHTML =
-    '<path d="M3 6h18"/>' +
-    '<path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/>' +
-    '<path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>' +
-    '<path d="M10 11v6"/><path d="M14 11v6"/>'
+  svg.innerHTML = body
   return svg
+}
+
+/** 垃圾桶图标 */
+function trashIcon(): SVGSVGElement {
+  return svgIcon(
+    '<path d="M3 6h18"/>' +
+      '<path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/>' +
+      '<path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>' +
+      '<path d="M10 11v6"/><path d="M14 11v6"/>'
+  )
+}
+
+/** 复制图标(两张叠起来的纸) */
+function copyIcon(): SVGSVGElement {
+  return svgIcon(
+    '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/>' +
+      '<path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    13
+  )
+}
+
+/** 复制成功时短暂显示的勾 */
+function checkIcon(): SVGSVGElement {
+  return svgIcon('<path d="M20 6 9 17l-5-5"/>', 13)
 }
 
 /** 所有控件都由 applyHoverControls 按鼠标位置显隐(整表三枚与行列增删一样) */
@@ -1309,6 +1813,7 @@ function bindControl(state: TableDomState, btn: HTMLButtonElement, action: () =>
     e.stopPropagation()
     if (state.active) finishEdit(state, true)
     action()
+    parkCaretAfterTableAction(state.view)
   })
 }
 
@@ -1370,19 +1875,32 @@ function buildControlLayer(state: TableDomState): void {
   const layer = state.layer
   layer.replaceChildren()
 
-  const selectTable = controlButton(
-    'select-table',
-    'cm-md-table-select',
-    '▦',
-    '选中整张表格（按 Delete 删除）'
-  )
-  bindControl(state, selectTable, () => selectStructure(state, { kind: 'table' }))
+  const copyTableBtn = controlButton('copy-table', 'cm-md-table-copy', '', '复制表格')
+  copyTableBtn.replaceChildren(copyIcon())
+  let copyFlashTimer: ReturnType<typeof setTimeout> | null = null
+  bindControl(state, copyTableBtn, () => {
+    void copyTable(state).then(ok => {
+      if (!copyTableBtn.isConnected) return
+      copyTableBtn.replaceChildren(ok ? checkIcon() : copyIcon())
+      copyTableBtn.title = ok ? '已复制' : '复制失败'
+      copyTableBtn.setAttribute('aria-label', copyTableBtn.title)
+      copyTableBtn.classList.toggle('is-copied', ok)
+      if (copyFlashTimer) clearTimeout(copyFlashTimer)
+      copyFlashTimer = setTimeout(() => {
+        if (!copyTableBtn.isConnected) return
+        copyTableBtn.replaceChildren(copyIcon())
+        copyTableBtn.title = '复制表格'
+        copyTableBtn.setAttribute('aria-label', '复制表格')
+        copyTableBtn.classList.remove('is-copied')
+      }, 1500)
+    })
+  })
 
   const deleteTableBtn = controlButton(
     'delete-table',
     'cm-md-table-del cm-md-table-trash',
     '',
-    '删除整张表格'
+    '删除表格'
   )
   deleteTableBtn.replaceChildren(trashIcon())
   bindControl(state, deleteTableBtn, () => deleteTable(state))
@@ -1461,14 +1979,14 @@ function buildControlLayer(state: TableDomState): void {
   }
 
   /*
-   * 整表对齐:按钮和「选择整表 / 删除整表」一起放在右上角,点开从按钮左侧展开菜单。
+   * 整表对齐:按钮和「复制整表 / 删除整表」一起放在右上角,点开从按钮左侧展开菜单。
    * 对齐是整张表的属性,所以入口不挂在某一格/某一行上。
    */
   const alignTable = controlButton(
     'align-table',
     'cm-md-table-align',
     '≡',
-    '选择整张表格文字的对齐方式'
+    '表格对齐方式'
   )
   const alignMenu = document.createElement('div')
   alignMenu.className = 'cm-md-table-align-menu'
@@ -1488,6 +2006,7 @@ function buildControlLayer(state: TableDomState): void {
       e.stopPropagation()
       setTableAlign(state, align)
       closeAlignMenu(state)
+      parkCaretAfterTableAction(state.view)
     })
     alignMenu.appendChild(item)
   }
@@ -1504,7 +2023,7 @@ function buildControlLayer(state: TableDomState): void {
   })
 
   layer.append(
-    selectTable,
+    copyTableBtn,
     deleteTableBtn,
     alignTable,
     alignMenu,
@@ -1515,7 +2034,7 @@ function buildControlLayer(state: TableDomState): void {
     ...colGrips
   )
   state.controls = {
-    selectTable,
+    copyTable: copyTableBtn,
     deleteTable: deleteTableBtn,
     rowDeletes,
     addRows,
@@ -1539,7 +2058,7 @@ function buildControlLayer(state: TableDomState): void {
 function applyHoverControls(state: TableDomState): void {
   const ctl = state.controls
   if (!ctl) return
-  const group = [ctl.selectTable, ctl.alignTable, ctl.deleteTable]
+  const group = [ctl.copyTable, ctl.alignTable, ctl.deleteTable]
   const hideAll = (): void => {
     for (const b of group) b.classList.remove('is-shown')
     for (const b of ctl.rowDeletes) b.classList.remove('is-shown')
@@ -1687,9 +2206,9 @@ function layoutControls(state: TableDomState): void {
 
   // 顶部控件底边贴住表格上沿(控件高度 16 → 中心再上移 8),不占用上下留白
   const topY = tableRect.top - frameRect.top - 8
-  // 整表级三枚按钮统一放在右上角,纵向排一列:选择 → 对齐 → 删除
+  // 整表级三枚按钮统一放在右上角,纵向排一列:复制 → 对齐 → 删除
   const groupX = tableRight + CTL_GROUP_X
-  place(controls.selectTable, groupX, topY)
+  place(controls.copyTable, groupX, topY)
   place(controls.alignTable, groupX, topY + CTL_GROUP_GAP)
   place(controls.deleteTable, groupX, topY + CTL_GROUP_GAP * 2)
 
@@ -1907,7 +2426,6 @@ function applySelectionClasses(state: TableDomState): void {
   }
   const ctl = state.controls
   if (!ctl) return
-  ctl.selectTable.classList.toggle('is-active', active?.kind === 'table')
   // 只有整表选区给整圈描边;选一块单元格时高亮那些格子,别让人误以为整张表被选中
   state.frame.classList.toggle('is-selected', active?.kind === 'table')
 }
@@ -2223,6 +2741,21 @@ function selectionAligns(state: TableDomState): TableAlign[] {
   const colFrom = Math.max(0, Math.min(sel.colFrom, cols - 1))
   const colTo = Math.max(colFrom, Math.min(sel.colTo, cols - 1))
   return state.model.align.slice(colFrom, colTo + 1)
+}
+
+/**
+ * 复制整张表:全部行 × 全部列(含表头)。
+ *
+ * 纯文本用 TSV、同时写一份 HTML,与「选中整表 Ctrl+C」同格式 ——
+ * 贴进 Excel / 文档是表格,贴回正文也能被 tablePaste 还原成 Markdown 表格。
+ */
+function copyTable(state: TableDomState): Promise<boolean> {
+  const model = state.model
+  const rows = allRows(model)
+  const grid = rows.map(row =>
+    Array.from({ length: model.columns }, (_, c) => row.cells[c]?.text ?? '')
+  )
+  return copyRichText(gridToTsv(grid), gridToHtml(grid, model.align))
 }
 
 function gridToTsv(grid: string[][]): string {
@@ -2653,6 +3186,43 @@ export function shiftTablePositions(widget: TableWidget, changes: ChangeSet): vo
   if (state) state.tableFrom = spec.from
 }
 
+/**
+ * 进入单元格编辑后把 CodeMirror 选区收进表格自己的源码范围。
+ *
+ * 表格自己接管点击(`ignoreEvent` 为真),不会触发编辑器的选区更新。如果点表格
+ * 之前光标停在图片 / Mermaid / 公式 / 行内代码等块的源码态(例如先点了画布图片),
+ * 选区会一直留在那块上,点完表格后那张图仍然显示 Markdown 源码。
+ *
+ * 这里要等单元格已经拿到焦点后再调用(此时 `keepCaretOutOfTables` 会跳过表格内
+ * 选区),并把选区放到表格首行而不是旁边的结构空行:结构空行被当作当前空段落会
+ * 改变表格宿主行的行装饰,CodeMirror 会连带重建整块表格 DOM,把刚打开的单元格
+ * 冲掉。表格自身源码行非空,选区停在这里不会改变行类,表格照常渲染,旧选区也
+ * 不再压着图片 / 公式保持源码态。
+ */
+function parkCaretInTable(state: TableDomState): void {
+  const view = state.view
+  const model = state.model
+  const head = view.state.selection.main.head
+  if (head >= model.protectFrom && head <= model.protectTo) return
+  view.dispatch({ selection: { anchor: model.from } })
+}
+
+/**
+ * 表格结构控件(加/删行列、对齐、复制、删表等)执行完之后同样把选区收进表格。
+ * 这些按钮也走 preventDefault + 自己处理点击,不会让 CM 更新选区;动作可能已经
+ * 改过文档,所以从当前仍挂载的表格状态里取最新模型,而不是闭包里那份旧 state。
+ */
+function parkCaretAfterTableAction(view: EditorView): void {
+  const head = view.state.selection.main.head
+  for (const state of renderedTables) {
+    if (state.view !== view || !state.wrap.isConnected) continue
+    const model = state.model
+    if (head >= model.protectFrom && head <= model.protectTo) return
+    view.dispatch({ selection: { anchor: model.from } })
+    return
+  }
+}
+
 function bindTableEvents(state: TableDomState): void {
   const wrap = state.wrap
 
@@ -2772,16 +3342,19 @@ function bindTableEvents(state: TableDomState): void {
         ) {
           clearSelection(state)
           startEdit(state, sel.rowFrom, sel.colFrom, ev.clientX, ev.clientY)
+          parkCaretInTable(state)
           return
         }
         // 其余情况:把焦点交给 frame,接下来按 Delete 就能清空这些格
         state.frame.focus({ preventScroll: true })
+        parkCaretInTable(state)
         return
       }
       // 编辑态里的单击/选字:光标位置和选区由浏览器已经处理好,别再重进一次编辑
       if (editingHere) return
       clearSelection(state)
       startEdit(state, startRow, startCol, ev.clientX, ev.clientY)
+      parkCaretInTable(state)
     }
     state.cancelDrag = cleanup
     window.addEventListener('mousemove', move)
@@ -3520,6 +4093,64 @@ export class MermaidWidget extends WidgetType {
     wrap.appendChild(placeholder)
 
     /*
+     * 卡片右上角的「转为画布」入口。转换逻辑在 iDraw 插件里,这里只把当前块的
+     * 源码与位置交给扩展命令;插件把结果写进 `.assets/` 并替换回原代码块。
+     * 与图片右上角按钮同一套交互:拦下 mousedown,别让编辑器把点击当成进入源码。
+     */
+    const convert = document.createElement('button')
+    convert.type = 'button'
+    convert.className = 'cm-md-mermaid-convert'
+    convert.title = '转为画布'
+    convert.setAttribute('aria-label', '转为画布')
+    convert.innerHTML = SVG_EDIT_ICON
+    convert.addEventListener('mousedown', e => {
+      e.preventDefault()
+      e.stopPropagation()
+    })
+    convert.addEventListener('click', e => {
+      e.preventDefault()
+      e.stopPropagation()
+      let pos = -1
+      try {
+        pos = view.posAtDOM(wrap)
+      } catch {
+        /* 位置取不到时插件按源码匹配代码块 */
+      }
+      void runExtensionCommand(
+        'idraw.canvas.fromMermaid',
+        [{ source: this.source, pos }],
+        'action'
+      )
+    })
+
+    /*
+     * 点击渲染图进入源码态时自己接管 mousedown。
+     *
+     * 交给 CodeMirror 按坐标映射的话:mousedown 把光标放进围栏、装饰立刻切回
+     * 源码态(多行源码高度与渲染图完全不同),随后同一次点击的 mouseup 又按新
+     * 布局映射到另一个位置,整块 Mermaid 源码被拉成一个选区。这里固定把光标
+     * 放在图表块起始处,并拦下事件不让 CM 开始拖选。
+     */
+    wrap.addEventListener('mousedown', e => {
+      if (e.button !== 0) return
+      hideImageLoupe()
+      if (e.target instanceof Element && e.target.closest('.cm-md-mermaid-convert')) return
+      e.preventDefault()
+      e.stopPropagation()
+      endTableCellEditing()
+      let pos = -1
+      try {
+        pos = view.posAtDOM(wrap)
+      } catch {
+        pos = -1
+      }
+      if (pos >= 0) {
+        view.dispatch({ selection: { anchor: pos }, scrollIntoView: true })
+      }
+      view.focus()
+    })
+
+    /*
      * 异步撑高 widget 后必须把"需要重新读取内容高度"的旗标立起来。
      *
      * 只调 requestMeasure() 不够:measure() 只有在 `contentDOMHeight != domRect.height`
@@ -3557,6 +4188,8 @@ export class MermaidWidget extends WidgetType {
           el.classList.remove('cm-md-mermaid-loading')
           el.classList.add('cm-md-mermaid-ready')
           el.innerHTML = svg
+          // innerHTML 会清掉占位子节点,按钮必须在 SVG 写完之后挂回去
+          el.appendChild(convert)
         }),
       err =>
         commit(el => {

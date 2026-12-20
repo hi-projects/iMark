@@ -22,7 +22,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { basename, resolve as resolvePath } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app } from 'electron'
+import { app, BrowserWindow, dialog, shell } from 'electron'
 import { descriptorFromManifest, entryFileOf } from '@shared/extensionPackage'
 import type {
   ExtensionCommandInvocation,
@@ -67,6 +67,7 @@ import {
 } from '@shared/plugins'
 import { deleteSecretsByPrefix, getSecret, secretHints, setSecret } from '../secrets'
 import { getSettingsSync, loadSettings, onSettingsChanged, saveSettings } from '../settings'
+import { getMainWindow } from '../window'
 import { detectProxyReport, gitNetworkSetup } from '../gitNetwork'
 import { readProjectGitRemoteSecret } from '../projectGit'
 import { buildContributions, type ExtensionEntry, type RuntimeCommandRegistration } from './contributions'
@@ -1807,6 +1808,8 @@ export class ExtensionService {
         case 'command.execute': {
           const value = await this.executeCommand(message.command, message.args, 'code')
           host.respond(requestId, true, value)
+          // 卡片式选择可能在执行期间一直留在屏幕上（例如等系统文件框关上）
+          this.postToRenderer({ type: 'ui.dismiss' })
           return
         }
         case 'commands.list': {
@@ -1908,11 +1911,17 @@ export class ExtensionService {
                 ...(message.options.matchOnDetail !== undefined
                   ? { matchOnDetail: message.options.matchOnDetail }
                   : {}),
+                ...(message.options.presentation !== undefined
+                  ? { presentation: message.options.presentation }
+                  : {}),
                 items: message.items.map(item => ({
                   label: item.label,
                   ...(item.description !== undefined ? { description: item.description } : {}),
                   ...(item.detail !== undefined ? { detail: item.detail } : {}),
-                  ...(item.picked !== undefined ? { picked: item.picked } : {})
+                  ...(item.picked !== undefined ? { picked: item.picked } : {}),
+                  ...(item.icon !== undefined ? { icon: item.icon } : {}),
+                  ...(item.preview !== undefined ? { preview: item.preview } : {}),
+                  ...(item.tone !== undefined ? { tone: item.tone } : {})
                 }))
               }
             }))
@@ -1929,6 +1938,58 @@ export class ExtensionService {
           } finally {
             this.endAwaitingUser(rec.hostId)
           }
+          return
+        }
+        case 'openDialog.show': {
+          this.beginAwaitingUser(rec.hostId)
+          try {
+            const options = message.options
+            const properties: ('openFile' | 'openDirectory' | 'multiSelections')[] = []
+            if (options.canSelectFolders) properties.push('openDirectory')
+            else if (options.canSelectFiles !== false) properties.push('openFile')
+            if (options.canSelectMany) properties.push('multiSelections')
+            const filters = Array.isArray(options.filters)
+              ? options.filters
+                  .filter(item => item && typeof item.name === 'string' && Array.isArray(item.extensions))
+                  .map(item => ({
+                    name: item.name,
+                    extensions: item.extensions.filter(ext => typeof ext === 'string')
+                  }))
+              : undefined
+            const dialogOptions = {
+              ...(options.title ? { title: options.title } : {}),
+              ...(options.defaultPath ? { defaultPath: options.defaultPath } : {}),
+              ...(options.openLabel ? { buttonLabel: options.openLabel } : {}),
+              properties,
+              ...(filters && filters.length > 0 ? { filters } : {})
+            }
+            // 始终带主窗口作 owner：Windows/macOS 的系统文件框会相对主窗口居中，
+            // 且卡片选择框保持可见不被遮罩背后的空白替换。
+            const win =
+              getMainWindow() ??
+              BrowserWindow.getAllWindows().find(item => !item.isDestroyed()) ??
+              null
+            if (win && !win.isDestroyed()) {
+              if (win.isMinimized()) win.restore()
+              win.focus()
+            }
+            const result =
+              win && !win.isDestroyed()
+                ? await dialog.showOpenDialog(win, dialogOptions)
+                : await dialog.showOpenDialog(dialogOptions)
+            host.respond(requestId, true, result.canceled ? null : result.filePaths)
+          } finally {
+            this.postToRenderer({ type: 'ui.dismiss' })
+            this.endAwaitingUser(rec.hostId)
+          }
+          return
+        }
+        case 'fs.trash': {
+          if (!message.path || typeof message.path !== 'string') {
+            throw new Error('要删除的路径为空')
+          }
+          await shell.trashItem(message.path)
+          host.respond(requestId, true)
           return
         }
         case 'configuration.update': {

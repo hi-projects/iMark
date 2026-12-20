@@ -19,6 +19,7 @@ import { readTheme } from './editorBridge'
 import {
   activateTab,
   addWebviewTab,
+  persistSession,
   removeWebviewTab,
   setWebviewTabHooks,
   updateWebviewTab,
@@ -100,10 +101,20 @@ function syncTabPanel(
       panelId: panel.panelId,
       title: panel.title,
       dirty: panel.dirty,
-      activate: opts.activate
+      activate: opts.activate,
+      persist: !opts.restored
     })
     // 恢复出来的标签默认不显示；扩展收到的 viewState 也应据此收敛
-    if (opts.restored) setTabPanelVisible(panel.panelId, false)
+    if (opts.restored) {
+      setTabPanelVisible(panel.panelId, false)
+      /*
+       * 恢复的可能晚于文档标签,把补全后的混排顺序及时写回设置。
+       * 但文档会话还没恢复时(启动早期渲染层只有这个 webview 标签),绝不能写:
+       * 那一刻 openFiles 为空、lastFile 为 null,会把磁盘上的文档会话覆盖掉,
+       * 导致重启后其他页面全丢、只剩画布标签被激活。
+       */
+      if (appStore.tabs.some(tab => tab.kind === 'markdown')) persistSession()
+    }
     return
   }
   updateWebviewTab(panel.panelId, { title: panel.title, dirty: panel.dirty })

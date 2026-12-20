@@ -529,7 +529,7 @@ async function main(): Promise<void> {
   await moveTo(geom.bodyCell.x, geom.bodyCell.y)
   check(
     '放在单元格上:出现该行 + 该列的删除 ×,以及靠近表格才显示的整表三枚',
-    summarize(await shownCtl()) === 'align-table,delete-col#1,delete-row@2,delete-table,select-table',
+    summarize(await shownCtl()) === 'align-table,copy-table,delete-col#1,delete-row@2,delete-table',
     summarize(await shownCtl())
   )
   const colGap = await evalJs<number>(`
@@ -546,7 +546,7 @@ async function main(): Promise<void> {
   check(
     '靠近行边界:出现对应的插入行 +',
     summarize(await shownCtl()) ===
-      'add-row>0,align-table,delete-col#1,delete-row@0,delete-table,select-table',
+      'add-row>0,align-table,copy-table,delete-col#1,delete-row@0,delete-table',
     summarize(await shownCtl())
   )
 
@@ -555,7 +555,7 @@ async function main(): Promise<void> {
   check(
     '靠近列边界:出现对应的插入列 +',
     summarize(await shownCtl()) ===
-      'add-col<1,align-table,delete-col#0,delete-row@1,delete-table,select-table',
+      'add-col<1,align-table,copy-table,delete-col#0,delete-row@1,delete-table',
     summarize(await shownCtl())
   )
 
@@ -564,7 +564,7 @@ async function main(): Promise<void> {
   check(
     '靠近表格上沿:行列控件与整表三枚都出现',
     summarize(await shownCtl()) ===
-      'align-table,delete-col#0,delete-row@0,delete-table,select-table',
+      'align-table,copy-table,delete-col#0,delete-row@0,delete-table',
     summarize(await shownCtl())
   )
 

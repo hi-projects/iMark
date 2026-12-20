@@ -1,5 +1,5 @@
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
-import type { EditorState, Text } from '@codemirror/state'
+import type { ChangeSet, EditorState, Text } from '@codemirror/state'
 import katex from 'katex'
 import { mathSource } from './math'
 
@@ -51,6 +51,51 @@ export interface MathNumbering {
 /** 只缓存完整结果:同一份 doc 上的重复调用(编辑区 + 浮动预览)共用一次扫描 */
 let cachedDoc: Text | null = null
 let cachedResult: MathNumbering = { starts: new Map(), complete: false }
+/** 缓存结果里每个公式块的范围与起始编号(用于文档在公式之外变动时增量平移) */
+let cachedBlocks: { from: number; to: number; startNo: number }[] = []
+
+/**
+ * 文档变化时尝试增量平移缓存的公式编号。
+ *
+ * 改动只要没碰到任何公式块内部,各块的自动编号行数就不变,只需要把各自
+ * 位置按变更映射过去;命中时避免下一次重建再全文遍历语法树。碰到公式块
+ * (包括同时在公式内部增删)就作废缓存,下次调用重新全文计算。
+ */
+export function mapMathNumberingCache(changes: ChangeSet, newDoc: Text): void {
+  if (!cachedDoc || cachedDoc === newDoc || !cachedResult.complete) return
+  let invalid = false
+  const ranges: { from: number; to: number }[] = []
+  changes.iterChangedRanges((fromA, toA) => ranges.push({ from: fromA, to: toA }))
+  for (const block of cachedBlocks) {
+    for (const r of ranges) {
+      if (r.from === r.to) {
+        if (r.from > block.from && r.from < block.to) {
+          invalid = true
+          break
+        }
+      } else if (r.from < block.to && r.to > block.from) {
+        invalid = true
+        break
+      }
+    }
+    if (invalid) break
+  }
+  if (invalid) {
+    cachedDoc = null
+    cachedResult = { starts: new Map(), complete: false }
+    cachedBlocks = []
+    return
+  }
+  const starts = new Map<number, number>()
+  cachedBlocks = cachedBlocks.map(block => {
+    const from = changes.mapPos(block.from, 1)
+    const to = changes.mapPos(block.to, -1)
+    starts.set(from, block.startNo)
+    return { from, to, startNo: block.startNo }
+  })
+  cachedDoc = newDoc
+  cachedResult = { starts, complete: true }
+}
 
 /**
  * 全文块级公式的起始编号表。
@@ -68,6 +113,7 @@ export function mathNumbering(state: EditorState): MathNumbering {
   }
 
   const starts = new Map<number, number>()
+  const blocks: { from: number; to: number; startNo: number }[] = []
   let next = 1
   tree.iterate({
     from: 0,
@@ -75,6 +121,7 @@ export function mathNumbering(state: EditorState): MathNumbering {
     enter: node => {
       if (node.name !== 'MathBlock' && node.name !== 'DisplayMath') return
       starts.set(node.from, next)
+      blocks.push({ from: node.from, to: node.to, startNo: next })
       next += autoNumberedRows(mathSource(state.doc, node.node))
     }
   })
@@ -83,6 +130,7 @@ export function mathNumbering(state: EditorState): MathNumbering {
   if (result.complete) {
     cachedDoc = state.doc
     cachedResult = result
+    cachedBlocks = blocks
   }
   return result
 }

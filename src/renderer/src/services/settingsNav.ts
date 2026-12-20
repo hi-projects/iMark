@@ -29,6 +29,7 @@ export const settingsNav = reactive<{
     | 'editor'
     | 'system'
     | 'about'
+    | 'assets'
     | 'plugin'
     | 'market'
     | 'hosts'

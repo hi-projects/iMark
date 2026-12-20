@@ -41,6 +41,8 @@ import './components/toast.css'
 import './components/notification.css'
 import './components/webviews.css'
 import './components/conflict.css'
+import './components/tooltip.css'
+import './components/assets.css'
 // 放最后:它要盖掉 .plugin-icon-btn:hover 的红色(hover 变红是给「删除」用的,
 // 「重新读取」是中性操作)
 import './components/userstyle.css'

@@ -1,11 +1,11 @@
-import { app, BrowserWindow, dialog, shell } from 'electron'
+import { app, BrowserWindow, shell } from 'electron'
 import { join } from 'node:path'
 import { IPC } from '@shared/ipc-channels'
 import type { Settings, Theme } from '@shared/types'
 import { appIconPng } from './appIcon'
 import { getSettingsSync, onSettingsChanged } from './settings'
 import { hasPendingOpenFile } from './openFile'
-import { APP_USER_MODEL_ID, NEW_WINDOW_FLAG } from './launchArgs'
+import { APP_USER_MODEL_ID, newWindowLauncher } from './launchArgs'
 import { taskbarIconPath } from './system'
 
 /**
@@ -107,23 +107,50 @@ const PICKER_SIZE = { width: 900, height: 640 }
  *   - 指 asar 里的路径:Windows 打不开。
  * 所以用 `prepareTaskbarIcon()` 预先生成在数据根的那张(见 system.ts)。
  */
+/**
+ * 任务栏右键菜单里「Relaunch」那一项显示的名字。
+ *
+ * Windows 会根据 RelaunchCommand 在任务栏右键菜单里放一个条目(用 appIconPath
+ * 的图标),名字取 `System.AppUserModel.RelaunchDisplayNameResource`。命令里带的
+ * 是 `--new-window`(和中键/Shift+点击同一条),点它本来就是开一个新窗口,所以
+ * 显示成应用名「iMark」会误导;直接叫「新建应用（New Window）」,并且不再另建 Tasks 分类 ——
+ * 否则右键菜单里会同时出现「任务 → 新建窗口」和这个条目,两个做同一件事。
+ */
+export const TASKBAR_RELAUNCH_NAME = '新建应用（New Window）'
+
+/**
+ * 清掉旧版本登记过的任务栏 Jump List Tasks。
+ *
+ * Windows 按 AppUserModelID **持久缓存**自定义 Jump List:旧版本用 `setUserTasks`
+ * 登记过「任务 → 新建窗口」,只停止调用并不会让这一栏消失(实测重启进程后旧缓存
+ * 仍在右键菜单里)。必须提交一次空列表(`ICustomDestinationList::CommitList`)
+ * 才会把它清掉。现在右键入口由 Relaunch 条目提供,不再有 Tasks 分类。
+ */
+export function clearLegacyTaskbarTasks(): void {
+  if (process.platform !== 'win32') return
+  try {
+    app.setUserTasks([])
+  } catch (err) {
+    console.warn('[iMark] 清理旧任务栏任务失败:', err)
+  }
+}
+
 function applyTaskbarRelaunch(win: BrowserWindow): void {
   if (process.platform !== 'win32') return
   // 开发版 process.execPath 是 electron.exe,得把应用目录也带上;打包版就是 exe 自己
-  const relaunchCommand = app.isPackaged
-    ? `"${process.execPath}" ${NEW_WINDOW_FLAG}`
-    : `"${process.execPath}" "${app.getAppPath()}" ${NEW_WINDOW_FLAG}`
+  const relaunchCommand = newWindowLauncher(process.execPath, app.getAppPath(), app.isPackaged)
+    .command
   const iconPath = taskbarIconPath()
   try {
     win.setAppDetails({
       appId: APP_USER_MODEL_ID,
       relaunchCommand,
-      relaunchDisplayName: 'iMark',
+      relaunchDisplayName: TASKBAR_RELAUNCH_NAME,
       ...(iconPath ? { appIconPath: iconPath, appIconIndex: 0 } : {})
     })
     if (!app.isPackaged) console.log(`[iMark] 任务栏「新开一个」命令:${relaunchCommand}`)
   } catch (err) {
-    // 登记失败只影响任务栏中键新开窗口,不该拦住应用启动
+    // 登记失败只影响任务栏中键/右键新开窗口,不该拦住应用启动
     console.warn('[iMark] 登记任务栏重启动命令失败:', err)
   }
 }
@@ -265,43 +292,13 @@ export function createMainWindow(
       return
     }
     e.preventDefault()
-    // 原生保存对话框自身会再次派发 close 事件,靠 pendingSave 防递归
-    if (pendingSave) {
-      closing = true
-      return
-    }
+    // 等渲染层弹主题化确认框;重复的 close 事件在等待期间直接忽略(关闭流程已经挂起)
+    if (pendingSave) return
+    pendingSave = true
     // 多标签页时脏的可能不止当前这一份。提示里把名字列全,
     // 否则「是否保存对 A 的更改」会让用户以为 B 的改动已经安全了
-    const multiple = dirtyNames.length > 1
-    const choice = dialog.showMessageBoxSync(mainWindow!, {
-      type: 'warning',
-      message: multiple
-        ? `有 ${dirtyNames.length} 个文档有未保存的更改`
-        : `是否保存对「${dirtyNames[0] ?? currentFileName}」的更改?`,
-      detail: multiple
-        ? `${dirtyNames.join('\n')}\n\n如果不保存就关闭,这些更改将丢失。`
-        : '如果不保存就关闭,更改将丢失。',
-      buttons: ['保存', '不保存', '取消'],
-      defaultId: 0,
-      cancelId: 2,
-      noLink: true
-    })
-    if (choice === 2) return
-    if (choice === 1) {
-      closing = true
-      mainWindow?.close()
-      return
-    }
-    // 交给渲染层执行保存流程,完成后 notifySaveDone → win.close()
-    pendingSave = true
-    mainWindow!.webContents.send(IPC.SaveBeforeClose)
-    // 渲染层崩溃或未加载完成时的兜底强关。
-    // 时间给得长:多标签页关闭时会逐个保存,未命名文档还会弹出「另存为」——
-    // 用户正对着对话框选路径时,5 秒就销毁窗口等于把刚敲的内容直接扔掉
-    forceCloseTimer = setTimeout(() => {
-      closing = true
-      mainWindow?.destroy()
-    }, 120_000)
+    const names = dirtyNames.length > 0 ? dirtyNames : [currentFileName]
+    mainWindow!.webContents.send(IPC.CloseConfirm, { names })
   })
 
   mainWindow.on('closed', () => {
@@ -419,6 +416,11 @@ export function setWindowTitle(name: string | null, isDirty: boolean, vaultName?
 }
 
 /** 渲染层保存流程结束后的回调(ok=true 时关闭窗口) */
+/** 渲染层在关闭确认框里点了取消:解除挂起的关闭流程 */
+export function cancelClose(): void {
+  pendingSave = false
+}
+
 export function handleSaveDone(ok: boolean): void {
   if (forceCloseTimer) {
     clearTimeout(forceCloseTimer)

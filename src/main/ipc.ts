@@ -10,6 +10,7 @@ import type {
   VaultGitRemoteInput
 } from '@shared/types'
 import {
+  cancelClose,
   getMainWindow,
   handleSaveDone,
   setCurrentDocPath,
@@ -28,14 +29,17 @@ import {
   showSaveFileDialog
 } from './dialogs'
 import {
+  listVaultAssets,
   readFileContent,
   restoreImageAssets,
   saveImageAsset,
   trashUnreferencedImageAssets,
+  trashUnreferencedVaultAssets,
   writeFileAtomic
 } from './files'
 import { getSettings, reloadSettingsFromDisk, saveSettings } from './settings'
 import { takePendingOpenFile } from './openFile'
+import { unwatchImage, watchImage } from './imageWatch'
 import { defaultEditorStatus, registerAsDefaultEditor } from './system'
 import { registerExtensionIpc } from './extensions/ipc'
 import { registerMarketIpc } from './market/ipc'
@@ -174,8 +178,20 @@ export function registerIpc(): void {
     setCurrentDocPath(typeof p === 'string' ? p : null)
   })
 
+  ipcMain.on(IPC.ImageWatch, (_e, p: unknown) => {
+    if (typeof p === 'string') watchImage(p)
+  })
+
+  ipcMain.on(IPC.ImageUnwatch, (_e, p: unknown) => {
+    if (typeof p === 'string') unwatchImage(p)
+  })
+
   ipcMain.on(IPC.SaveDone, (_e, o: { ok: boolean }) => {
     handleSaveDone(o.ok)
+  })
+
+  ipcMain.on(IPC.CloseCancel, () => {
+    cancelClose()
   })
 
   // ---------- 通用 ----------
@@ -351,6 +367,21 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.VaultConfirmDelete, (_e, o: { name: string; isDir: boolean }) => {
     const win = getMainWindow()
     return win ? showConfirmDelete(win, o.name, o.isDir) : false
+  })
+
+  ipcMain.handle(IPC.VaultAssetList, (_e, vaultPath: unknown) =>
+    listVaultAssets(typeof vaultPath === 'string' ? vaultPath : '')
+  )
+
+  ipcMain.handle(IPC.VaultAssetTrash, async (_e, o: unknown) => {
+    const input = (o && typeof o === 'object' ? o : {}) as { vaultPath?: unknown; names?: unknown }
+    const names = Array.isArray(input.names)
+      ? input.names.filter((n): n is string => typeof n === 'string')
+      : []
+    return trashUnreferencedVaultAssets(
+      typeof input.vaultPath === 'string' ? input.vaultPath : '',
+      names
+    )
   })
 
   // ---------- 扩展 ----------

@@ -129,7 +129,11 @@ class LinePlusOverlay {
      * 只有版式变化才需要重新量。换行或第一次出现则必须重排。
      */
     if (!this.mounted || line.number !== this.line || relayout) {
-      this.schedule()
+      // 仅选区换行(键盘方向键 / 点击)时布局没变,微任务里量出的坐标已准确,
+      // 不必再排一次 CM requestMeasure;文档 / 视口 / 几何变化时仍交给 CM 校正。
+      const needsMeasure =
+        update.docChanged || update.viewportChanged || update.geometryChanged || refresh
+      this.schedule(needsMeasure)
     }
   }
 
@@ -153,15 +157,16 @@ class LinePlusOverlay {
    * during an update",CM 会把整个插件停掉。微任务在本次 dispatch 结束后执行,
    * 那时已经退出 update 状态。
    */
-  private schedule(): void {
-    if (this.destroyed || this.scheduled) return
+  private schedule(needsMeasure = true): void {
+    if (this.destroyed) return
+    if (needsMeasure) this.view.requestMeasure(this.measureReq)
+    if (this.scheduled) return
     this.scheduled = true
     queueMicrotask(() => {
       this.scheduled = false
       if (this.destroyed) return
       this.apply(this.spot(this.view))
     })
-    this.view.requestMeasure(this.measureReq)
   }
 
   /** 这一行该不该画「+」:纯语法判断,不读布局 */
@@ -170,6 +175,8 @@ class LinePlusOverlay {
     if (!hasLineMenuEntries()) return false
     // 引用行不画:见 inBlockquote
     if (inBlockquote(state, line.from)) return false
+    // 画布 / 图片渲染成图后不画:光标在行尾空白处时也不该给图片配一个「+」
+    if (renderedImageLine(state, line)) return false
     // 代码块 / 块级公式 / 表格里不画:见 NO_PLUS_NODES
     return !inNoPlusBlock(state, line.from, line.to)
   }
@@ -274,6 +281,32 @@ class LinePlusOverlay {
  * 传**行首位置**而不是光标:光标贴在行尾时,位置正好落在 Blockquote 节点的右边界上,
  * resolveInner 的 side 有可能把它解析到节点外面去。
  */
+/**
+ * 光标所在行是不是一张已经进入渲染态的图片(整行基本只有这一张图)。
+ *
+ * 图片在渲染态时,光标可能停在它后面的空白/行尾,行首「+」原本会跟着光标
+ * 挂到图片左边。这里只隐藏渲染态;光标点进图片源码(编辑路径)时仍保留「+」,
+ * 与正文行一致。
+ */
+function renderedImageLine(state: EditorState, line: Line): boolean {
+  let rendered = false
+  const sel = state.selection
+  syntaxTree(state).iterate({
+    from: line.from,
+    to: line.to,
+    enter(node) {
+      if (node.name !== 'Image') return
+      if (node.from < line.from || node.to > line.to) return
+      if (state.doc.sliceString(line.from, node.from).trim() !== '') return
+      if (state.doc.sliceString(node.to, line.to).trim() !== '') return
+      if (sel.ranges.some(r => r.from <= node.to && r.to >= node.from)) return
+      rendered = true
+      return false
+    }
+  })
+  return rendered
+}
+
 function inBlockquote(state: EditorState, pos: number): boolean {
   let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1)
   while (node) {

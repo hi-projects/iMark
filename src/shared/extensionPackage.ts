@@ -165,6 +165,7 @@ export interface ExtensionConfigurationProperty {
   enumDescriptions?: string[]
   minimum?: number
   maximum?: number
+  step?: number
   title?: string
   description?: string
   markdownDescription?: string
@@ -472,6 +473,9 @@ function validateConfigProperties(
     if (raw.enum !== undefined && !Array.isArray(raw.enum)) errors.push(`${at}.enum 必须是数组`)
     if (raw.minimum !== undefined && typeof raw.minimum !== 'number') errors.push(`${at}.minimum 必须是数字`)
     if (raw.maximum !== undefined && typeof raw.maximum !== 'number') errors.push(`${at}.maximum 必须是数字`)
+    if (raw.step !== undefined && (typeof raw.step !== 'number' || raw.step <= 0)) {
+      errors.push(`${at}.step 必须是正数`)
+    }
     if (raw.title !== undefined && typeof raw.title !== 'string') errors.push(`${at}.title 必须是字符串`)
 
     const rawMeta = raw.imark
@@ -1374,6 +1378,7 @@ export function settingsFieldsOf(manifest: ExtensionManifest): PluginField[] {
     if (options) field.options = options
     if (property.minimum !== undefined) field.min = property.minimum
     if (property.maximum !== undefined) field.max = property.maximum
+    if (property.step !== undefined) field.step = property.step
     out.push(field)
   }
   return out

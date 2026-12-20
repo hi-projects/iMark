@@ -140,7 +140,14 @@ const api = {
     ipcRenderer.send(IPC.DocDirty, { dirty, names: dirtyNames }),
   /** 告诉主进程当前开着哪个文件 —— 它据此决定 imark:// 能读哪些图片 */
   setDocPath: (path: string | null): void => ipcRenderer.send(IPC.DocPath, path),
+  watchImage: (path: string): void => ipcRenderer.send(IPC.ImageWatch, path),
+  unwatchImage: (path: string): void => ipcRenderer.send(IPC.ImageUnwatch, path),
+  onImageChanged: (cb: (path: string) => void): (() => void) =>
+    subscribe<string>(IPC.ImageChanged, cb),
   notifySaveDone: (ok: boolean): void => ipcRenderer.send(IPC.SaveDone, { ok }),
+  onCloseConfirm: (cb: (payload: { names: string[] }) => void): (() => void) =>
+    subscribe<{ names: string[] }>(IPC.CloseConfirm, cb),
+  cancelClose: (): void => ipcRenderer.send(IPC.CloseCancel),
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),
   onMenuCommand: (cb: (id: MenuCommandId) => void): (() => void) =>
     subscribe<MenuCommandId>(IPC.MenuCommand, cb),
@@ -175,6 +182,9 @@ const api = {
   knownProjectGitRemotes: (): Promise<KnownProjectGitRemote[]> =>
     request(IPC.ProjectGitKnown),
   listVault: (path: string) => request(IPC.VaultList, path),
+  listVaultAssets: (vaultPath: string) => request(IPC.VaultAssetList, vaultPath),
+  trashUnreferencedAssets: (vaultPath: string, names: string[]) =>
+    request(IPC.VaultAssetTrash, { vaultPath, names }),
   missingVaults: (paths: string[]): Promise<string[]> => request(IPC.VaultMissing, paths),
   createFile: (path: string, content = ''): Promise<void> =>
     request(IPC.VaultCreateFile, { path, content }),

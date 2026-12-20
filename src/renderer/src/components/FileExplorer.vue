@@ -9,7 +9,6 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
-  Images,
   Pencil,
   RefreshCw,
   Trash2
@@ -62,14 +61,6 @@ const rows = computed<Row[]>(() => {
   for (const c of appStore.vaultTree?.children ?? []) walk(c, 1)
   return out
 })
-
-/** 在系统文件管理器里打开仓库的图片目录;目录不存在时由主进程先建出来 */
-async function openAssetsDir(): Promise<void> {
-  const vaultPath = appStore.vaultPath
-  if (!vaultPath) return
-  const error = await api.openDirectory(joinPath(vaultPath, '.assets'))
-  if (error) notifyError('打开图像目录', new Error(error))
-}
 
 /** 在系统资源管理器中打开:文件定位到所在目录,目录直接打开它自己 */
 async function revealInFileManager(node: VaultNode): Promise<void> {
@@ -442,14 +433,6 @@ function guideLeft(level: number): string {
             @click="startEdit('new-dir', appStore.vaultPath!, null)"
           >
             <FolderPlus :size="13" />
-          </button>
-          <button
-            v-if="appStore.vaultTree"
-            title="打开图像目录"
-            aria-label="打开图像目录"
-            @click="openAssetsDir()"
-          >
-            <Images :size="13" />
           </button>
           <button v-if="appStore.vaultTree" title="刷新" @click="refreshVault()">
             <RefreshCw :size="13" />

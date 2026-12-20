@@ -41,6 +41,7 @@ const DEFAULTS: Settings = {
   lastFile: null,
   openFiles: [],
   docPositions: {},
+  tabOrder: [],
   ...EDITOR_DEFAULTS,
   vaults: [],
   vaultExpandedDirs: {},
@@ -147,6 +148,18 @@ function normalize(raw: Partial<Settings>): Settings {
     merged.openFiles = merged.openFiles.filter(
       (p): p is string => typeof p === 'string' && p.length > 0
     )
+  }
+  if (!Array.isArray(merged.tabOrder)) merged.tabOrder = []
+  else {
+    const clean: Settings['tabOrder'] = []
+    for (const raw of merged.tabOrder as unknown[]) {
+      if (!raw || typeof raw !== 'object') continue
+      const item = raw as { kind?: unknown; id?: unknown }
+      if ((item.kind === 'file' || item.kind === 'webview') && typeof item.id === 'string' && item.id) {
+        clean.push({ kind: item.kind, id: item.id })
+      }
+    }
+    merged.tabOrder = clean.slice(0, 500)
   }
   // 文档阅读位置:路径 → 选区 + 滚动快照。手改成非对象 / 缺字段的项直接丢弃,
   // 让恢复流程退回默认的初始位置,而不是拿 NaN 去建选区。

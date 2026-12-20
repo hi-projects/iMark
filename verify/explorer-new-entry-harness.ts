@@ -554,38 +554,29 @@ async function main(): Promise<void> {
   await sleep(200)
 
   // ---------- H ----------
-  console.log('\n【H】工具栏「打开图像目录」:打开仓库根的 .assets')
-  let openedDir: string | null = null
-  ;(shell as unknown as { openPath: unknown }).openPath = async (dir: string) => {
-    openedDir = dir
-    return ''
-  }
-  const assetsDir = join(vault, '.assets')
-  check('点击前 .assets 还不存在', !existsSync(assetsDir))
+  console.log('\n【H】工具栏不再有资产按钮;设置页有「资产管理」入口')
   check(
-    '工具栏有「打开图像目录」按钮',
-    await evalJs<boolean>(`(() => {
-      const btn = document.querySelector('.explorer-header button[title="打开图像目录"]')
-      if (!btn) return false
-      btn.click()
-      return true
-    })()`)
+    '工具栏没有资产管理按钮',
+    await evalJs<boolean>(`!document.querySelector('.explorer-header button[title="资产管理器"], .explorer-header button[data-explorer-assets]')`)
   )
-  const openedOk = await (async () => {
-    for (let i = 0; i < 100; i++) {
-      if (openedDir) return true
-      await sleep(60)
-    }
-    return false
-  })()
-  check('调用系统文件管理器打开 .assets', openedOk && openedDir === assetsDir, String(openedDir))
-  check('目录不存在时先创建出来', existsSync(assetsDir))
+  await evalJs(`(() => { document.querySelector('.status-bar button[title^="设置"]')?.click(); return true })()`)
+  check('打开设置面板', await waitFor(`document.querySelector('.settings-dialog')`))
+  check(
+    '设置左栏有「资产管理」入口',
+    await evalJs<boolean>(`!![...document.querySelectorAll('.settings-nav-item')].find(el => el.textContent?.trim() === '资产管理')`)
+  )
+  await evalJs(`(() => { document.querySelector('.settings-close')?.click(); return true })()`)
+  await sleep(200)
 
   // ---------- I ----------
   console.log('\n【I】右键「在资源管理器中打开」:文件定位所在目录,目录打开自身')
   let shownItem: string | null = null
   ;(shell as unknown as { showItemInFolder: unknown }).showItemInFolder = (path: string) => {
     shownItem = path
+  }
+  ;(shell as unknown as { openPath: unknown }).openPath = async (dir: string) => {
+    openedDir = dir
+    return ''
   }
   const openMenuFor = (name: string): Promise<boolean> =>
     evalJs<boolean>(`(() => {

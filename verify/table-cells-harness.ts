@@ -740,9 +740,9 @@ async function main(): Promise<void> {
     JSON.stringify(activePaste.items)
   )
 
-  // ---------- 8. 整表选中 → Ctrl+C → 正文里 Ctrl+V ----------
+  // ---------- 8. 复制表格 → 正文里 Ctrl+V ----------
 
-  console.log('\n【8】整表选中后 Ctrl+C,在正文里 Ctrl+V:应粘回一张表,不是一段制表符文本')
+  console.log('\n【8】点「复制表格」后在正文里 Ctrl+V:应粘回一张表,不是一段制表符文本')
 
   const sourceLines = (): Promise<string[]> =>
     evalJs<string[]>(`(() => {
@@ -755,16 +755,6 @@ async function main(): Promise<void> {
       th: [...t.querySelectorAll('thead th')].map(el => el.textContent.trim()),
       rows: [...t.querySelectorAll('tbody tr')].map(tr => [...tr.children].map(el => el.textContent.trim()))
     }))`)
-
-  /** 轮询页面条件 */
-  async function waitFor(code: string, ms = 5000): Promise<boolean> {
-    const until = Date.now() + ms
-    while (Date.now() < until) {
-      if (await evalJs<boolean>(`(() => { try { return !!(${code}) } catch { return false } })()`)) return true
-      await sleep(80)
-    }
-    return false
-  }
 
   /** 点到某一行文字的右侧,把光标放进那一行 */
   async function clickLineContaining(text: string): Promise<boolean> {
@@ -784,12 +774,12 @@ async function main(): Promise<void> {
   }
 
   await loadDoc(`开头\n\n${FILLED_3X3}\n\n末尾\n`)
-  check('点表格浮动控件「选中整表」', await clickControl('[data-act="select-table"]'))
+  check('点表格浮动控件「复制表格」', await clickControl('[data-act="copy-table"]'))
+  await sleep(400)
   check(
-    '整表选区出现(描边高亮)',
-    await waitFor(`document.querySelector('.cm-md-table-frame.is-selected')`, 3000)
+    '复制按钮给出已复制反馈',
+    await evalJs<boolean>(`!!document.querySelector('[data-act="copy-table"].is-copied')`)
   )
-  await hotkey('c')
   check('点进表格下方的正文行', await clickLineContaining('末尾'))
   await hotkey('v')
   await sleep(500)

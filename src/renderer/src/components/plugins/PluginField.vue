@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { FileJson, FolderOpen, Plus, RotateCcw, X } from 'lucide-vue-next'
+import { ChevronDown, ChevronUp, FileJson, FolderOpen, Plus, RotateCcw, X } from 'lucide-vue-next'
 import HelpTip from '../HelpTip.vue'
+import SettingsSelect from '../SettingsSelect.vue'
 import type { PluginEndpoint, PluginField, PluginTarget, PluginTargetResult } from '@shared/plugins'
 import type { KnownProjectGitRemote } from '@shared/types'
 import { api } from '../../services/api'
@@ -90,9 +91,29 @@ function resetToDefault(): void {
   emit('change', props.field.default)
 }
 
+function clampNumber(value: number): number {
+  let n = value
+  if (typeof props.field.min === 'number') n = Math.max(props.field.min, n)
+  if (typeof props.field.max === 'number') n = Math.min(props.field.max, n)
+  return n
+}
+
 function numberValue(e: Event): number {
-  const n = Number((e.target as HTMLInputElement).value)
-  return Number.isFinite(n) ? n : (props.field.default as number)
+  const input = e.target as HTMLInputElement
+  const raw = Number(input.value)
+  if (!Number.isFinite(raw)) return props.field.default as number
+  const next = clampNumber(raw)
+  if (input.value !== String(next)) input.value = String(next)
+  return next
+}
+
+/** 数值输入框右侧的上下微调按钮(与下拉框的箭头同一套图标样式) */
+function stepNumber(delta: number): void {
+  const raw = Number(props.value ?? props.field.default)
+  const current = Number.isFinite(raw) ? raw : Number(props.field.default ?? 0)
+  const step = typeof props.field.step === 'number' && props.field.step > 0 ? props.field.step : 1
+  const next = clampNumber(Math.round((current + delta * step) * 1e6) / 1e6)
+  emit('change', next)
 }
 
 function bool(e: Event): boolean {
@@ -356,7 +377,6 @@ async function openStorageFile(): Promise<void> {
         <button
           type="button"
           class="plugin-tag-remove"
-          title="删除"
           aria-label="删除"
           @click.stop="removeListItem(index)"
         >
@@ -442,26 +462,45 @@ async function openStorageFile(): Promise<void> {
       @change="emit('change', text($event))"
     />
 
-    <input
-      v-else-if="field.kind === 'number'"
-      class="plugin-input plugin-input-num"
-      type="number"
-      :value="Number(value ?? field.default)"
-      :min="field.min"
-      :max="field.max"
-      @change="emit('change', numberValue($event))"
-    />
+    <div v-else-if="field.kind === 'number'" class="plugin-num-control">
+      <input
+        class="plugin-input plugin-input-num"
+        type="number"
+        :value="Number(value ?? field.default)"
+        :min="field.min"
+        :max="field.max"
+        :step="field.step ?? 'any'"
+        @change="emit('change', numberValue($event))"
+      />
+      <span class="plugin-num-steps">
+        <button
+          type="button"
+          class="plugin-num-step"
+          title="增加"
+          aria-label="增加"
+          @click="stepNumber(1)"
+        >
+          <ChevronUp :size="11" />
+        </button>
+        <button
+          type="button"
+          class="plugin-num-step"
+          title="减少"
+          aria-label="减少"
+          @click="stepNumber(-1)"
+        >
+          <ChevronDown :size="11" />
+        </button>
+      </span>
+    </div>
 
-    <select
-      v-else-if="field.kind === 'select'"
-      class="plugin-input plugin-input-select"
-      :value="String(value ?? '')"
-      @change="emit('change', text($event))"
-    >
-      <option v-for="opt in field.options ?? []" :key="opt.value" :value="opt.value">
-        {{ opt.label }}
-      </option>
-    </select>
+    <div v-else-if="field.kind === 'select'" class="plugin-select-control">
+      <SettingsSelect
+        :model-value="String(value ?? '')"
+        :options="field.options ?? []"
+        @update:model-value="emit('change', $event)"
+      />
+    </div>
 
     <template v-else-if="field.kind === 'password'">
       <b v-if="hint && !replacing" class="plugin-secret-mask plugin-secret-on">{{ hint }}</b>

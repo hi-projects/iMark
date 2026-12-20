@@ -159,12 +159,16 @@ async function main(): Promise<void> {
    *
    * 必须等视图稳定,否则自动恢复仓库的过程中可能还停在更早的状态。
    */
-  async function openWindow(expect: 'editor' | 'picker' = 'editor'): Promise<Win> {
+  async function openWindow(
+    expect: 'editor' | 'picker' = 'editor',
+    onDomReady?: (win: Win) => void
+  ): Promise<Win> {
     const win = createMainWindow(await loadSettings())
     // 隐藏窗口默认会被 Chromium 降频,定时器/渲染变慢会让等待变得不可预测
     win.webContents.setBackgroundThrottling(false)
     const wc = win.webContents
     wc.once('dom-ready', () => {
+      onDomReady?.(win)
       void wc
         .executeJavaScript("!!document.querySelector('.vault-picker')", true)
         .then(seen => firstFramePicker.set(win.id, seen))
@@ -460,6 +464,146 @@ async function main(): Promise<void> {
     )
     check('选择仓库后恢复了上次的页面', clicked && (await contentHas(win, '关闭前打开的那一页')))
     check('恢复时没有把 lastFile 弄丢', await waitSettings(s => s.lastFile === note))
+    await closeWindow(win)
+  }
+
+  // ------------------------------------------------------------------
+  console.log('\n【J】启动时恢复画布标签不会清空其他页面会话,也不会抢走活动页')
+  {
+    const secondNote = join(vault, '第二页.md')
+    await writeFile(secondNote, '# 第二页\n\n另一页内容\n', 'utf8')
+    await saveSettings({
+      skipVaultPicker: true,
+      lastFile: note,
+      openFiles: [note, secondNote],
+      docPositions: {},
+      vaults: [vault],
+      vaultPath: vault
+    })
+    const restoredPanel = {
+      type: 'webview.create',
+      restored: true,
+      panel: {
+        panelId: 'restored-canvas-panel',
+        extensionId: 'idraw.canvas',
+        viewType: 'idraw.canvas',
+        title: '流程图.svg',
+        status: 'idle',
+        presentation: 'tab',
+        width: 0,
+        height: 0,
+        transparent: false,
+        anchor: 'bottom-right',
+        visible: true,
+        active: false,
+        dirty: false,
+        retainContextWhenHidden: true,
+        html: '<!doctype html><title>canvas</title>',
+        token: 'a'.repeat(32)
+      }
+    }
+    const win = await openWindow('editor', w => {
+      // 与真实启动时扩展服务恢复 webview 的时机一致:在渲染层恢复文档会话之前
+      w.webContents.send(IPC.ExtensionToRenderer, restoredPanel)
+    })
+    check('重启后仍恢复打开的笔记页面', await contentHas(win, '关闭前打开的那一页'))
+    check(
+      '画布标签仍保留,但活动页是笔记而不是画布',
+      await waitFor(
+        win,
+        `[...document.querySelectorAll('.tab-title')].some(t => t.textContent?.includes('流程图')) &&
+         document.querySelector('.tab-active .tab-title')?.textContent?.includes('笔记')`
+      )
+    )
+    check(
+      '盘上的 lastFile 仍是笔记,没有被画布恢复覆盖',
+      await waitSettings(s => s.lastFile === note),
+      String((await readSettings()).lastFile)
+    )
+    await closeWindow(win)
+  }
+
+  // ------------------------------------------------------------------
+  console.log('\n【K】重启后文档与画布标签的混排顺序保持不变')
+  {
+    const thirdNote = join(vault, '第三页.md')
+    await writeFile(thirdNote, '# 第三页\n', 'utf8')
+    const middlePanel = {
+      type: 'webview.create',
+      restored: true,
+      panel: {
+        panelId: 'restored-order-panel',
+        extensionId: 'idraw.canvas',
+        viewType: 'idraw.canvas',
+        title: '流程图.svg',
+        status: 'idle',
+        presentation: 'tab',
+        width: 0,
+        height: 0,
+        transparent: false,
+        anchor: 'bottom-right',
+        visible: true,
+        active: false,
+        dirty: false,
+        retainContextWhenHidden: true,
+        html: '<!doctype html><title>canvas</title>',
+        token: 'b'.repeat(32)
+      }
+    }
+    await saveSettings({
+      skipVaultPicker: true,
+      lastFile: note,
+      openFiles: [note, thirdNote],
+      docPositions: {},
+      // 期望混排:笔记 → 画布 → 第三页(画布晚于文档恢复也必须回到中间)
+      tabOrder: [
+        { kind: 'file', id: note },
+        { kind: 'webview', id: 'restored-order-panel' },
+        { kind: 'file', id: thirdNote }
+      ],
+      vaults: [vault],
+      vaultPath: vault
+    })
+    const win = await openWindow('editor', w => {
+      setTimeout(() => {
+        if (!w.isDestroyed()) w.webContents.send(IPC.ExtensionToRenderer, middlePanel)
+      }, 300)
+    })
+    const titles = (): Promise<string[]> =>
+      evalJs<string[]>(
+        win,
+        `[...document.querySelectorAll('.tab-bar .tab .tab-title')].map(el => el.textContent?.trim() ?? '')`
+      )
+    check(
+      '画布后恢复时仍插回文档之间的原位置',
+      await waitFor(
+        win,
+        `[...document.querySelectorAll('.tab-bar .tab .tab-title')].map(el => el.textContent?.trim()).join('|') === '笔记|流程图.svg|第三页'`,
+        6000
+      ),
+      JSON.stringify(await titles())
+    )
+    check(
+      '活动页仍是上次的笔记',
+      await waitFor(win, `document.querySelector('.tab-active .tab-title')?.textContent?.trim() === '笔记'`)
+    )
+    check(
+      '混排顺序写回 settings.tabOrder',
+      await waitSettings(s => {
+        const order = s.tabOrder as Array<{ kind?: string; id?: string }> | undefined
+        return (
+          Array.isArray(order) &&
+          order.length === 3 &&
+          order[0]?.kind === 'file' &&
+          order[0]?.id === note &&
+          order[1]?.kind === 'webview' &&
+          order[1]?.id === 'restored-order-panel' &&
+          order[2]?.kind === 'file' &&
+          order[2]?.id === thirdNote
+        )
+      }),
+      JSON.stringify((await readSettings()).tabOrder)
+    )
     await closeWindow(win)
   }
 

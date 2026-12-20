@@ -1,0 +1,307 @@
+/* ---------- 设置 → 资产管理 ---------- */
+
+/* 内容全部放在一张设置卡片里:顶部工具栏 + 资产行,行间用细线分隔 */
+.assets-card {
+  overflow: hidden;
+}
+
+/* 两个模块各自的标题行:标题/说明在左,图标操作在右 */
+.assets-section-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.assets-section-head-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.assets-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  margin-top: -2px;
+}
+
+.assets-icon-btn {
+  width: 26px;
+  height: 26px;
+}
+
+/* 中性图标(刷新 / 打开目录)不要跟着 .plugin-icon-btn 的 hover 变红 */
+.assets-icon-btn.plugin-icon-btn-accent:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+.assets-notice {
+  padding: 26px 14px;
+  font-size: 12.5px;
+  color: var(--text-tertiary);
+  text-align: center;
+}
+
+.assets-notice-error {
+  color: var(--danger);
+}
+
+.assets-item {
+  padding: 10px 14px;
+  transition: background-color 0.12s ease;
+}
+
+.assets-item:hover {
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+}
+
+.assets-item + .assets-item {
+  border-top: 1px solid var(--border);
+}
+
+.assets-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.assets-item-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-tertiary);
+  flex: 0 0 auto;
+}
+
+.assets-name {
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.assets-name:hover:not(:disabled) {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.assets-name:disabled {
+  cursor: default;
+  color: var(--text-secondary);
+}
+
+.assets-size {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.assets-badge {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.assets-badge-orphan {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+}
+
+.assets-item-orphan .assets-remove {
+  margin-left: auto;
+}
+
+.assets-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--danger);
+  cursor: pointer;
+}
+
+.assets-remove:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+.assets-remove:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* 悬停资产行时浮出的关联文档面板 */
+.assets-ref-popover {
+  position: fixed;
+  z-index: 220;
+  min-width: 180px;
+  max-width: 340px;
+  padding: 7px;
+  background: var(--bg-editor);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px var(--shadow);
+}
+
+.assets-ref-popover-with-preview {
+  /* 预览图缩放时悬浮框跟着变宽,不能被普通浮层的宽度上限裁住 */
+  min-width: 0;
+  max-width: none;
+  width: max-content;
+}
+
+/* 有预览图时左右排布:左边预览图,右边关联文档 */
+.assets-ref-popover-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.assets-ref-info {
+  min-width: 150px;
+  max-width: 240px;
+}
+
+.assets-ref-popover-with-preview .assets-ref-info {
+  padding-top: 2px;
+}
+
+/* 资产预览图:固定展示框,图片按比例完整显示在框内 */
+.assets-ref-preview-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  padding: 8px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-app);
+  overflow: hidden;
+}
+
+.assets-ref-preview {
+  display: block;
+  max-width: none;
+  max-height: none;
+  flex: 0 0 auto;
+  user-select: none;
+}
+
+.assets-ref-preview-zoom {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-editor);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+.assets-ref-popover-title {
+  padding: 1px 6px 5px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.assets-ref-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+/* 引用位置做成轻量的文档链接:小图标 + 文档路径 + 行号,悬停才显底色 */
+.assets-ref {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-editor);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+
+.assets-ref-icon {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+.assets-ref-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assets-ref:hover {
+  color: var(--accent);
+  background: var(--bg-toolbar-btn-hover);
+}
+
+.assets-ref:hover .assets-ref-icon {
+  color: var(--accent);
+}
+
+/* 移除确认框:沿用应用参数对话框外观,盖在设置面板之上 */
+.assets-confirm-mask {
+  z-index: 130;
+}
+
+.assets-confirm-message {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  white-space: pre-line;
+}
+
+.assets-confirm-danger {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: #fff;
+}
+
+.assets-confirm-danger:hover:not(:disabled) {
+  background: var(--danger);
+  filter: brightness(1.08);
+}
+
+.assets-confirm-danger:disabled,
+.assets-confirm-dialog .line-dialog-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

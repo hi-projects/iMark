@@ -66,7 +66,7 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
 installMath(md)
 // 单元格里的单行列表:与编辑器共用同一份解析(services/cellList)
 installCellLists(md)
-// 行内 HTML 白名单:与编辑器共用同一份名单(services/inlineHtml),属性一律丢弃
+// 行内 HTML 白名单:与编辑器共用同一份名单与属性校验(services/inlineHtml),只保留白名单展示属性
 installInlineHtml(md)
 // 列宽指令:导出时别把注释当正文显示,并把宽度落到 <colgroup> 上
 installTableWidths(md)

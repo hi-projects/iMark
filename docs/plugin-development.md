@@ -210,7 +210,8 @@ getCommands(filterInternal?: boolean): Thenable<string[]>
 |---|---|
 | `showInformationMessage` / `showWarningMessage` / `showErrorMessage` | 带按钮时是模态队列；不带按钮时是右下角气泡。返回用户点中的按钮文本或 `undefined` |
 | `showInputBox` | 文本 / 密码输入；返回字符串或 `undefined`。提供 `validateInput(value)` 时，输入会实时回问宿主，错误画在输入框下方；有错误时按「确定」不会关闭对话框。回调可以是 `Promise`，超时按通过处理。`promptAsHelp: true` 把 `prompt` 收进标题旁的小问号（悬停看全文），不占正文 |
-| `showQuickPick` | 字符串数组或 `QuickPickItem[]`；支持 `canPickMany` |
+| `showQuickPick` | 字符串数组或 `QuickPickItem[]`；支持 `canPickMany`。`presentation: 'choice'` 渲染成并排的图标卡片弹窗（无搜索框与确定按钮），点击选项立即确认；选项可带 `icon`（白名单，如 `sparkles` / `file-image` / `folder-open`） |
+| `showOpenDialog(options?)` | 弹出操作系统原生文件选择对话框；支持 `title` / `defaultPath` / `openLabel` / `filters`（`{ name, extensions }[]`）/ `canSelectFiles` / `canSelectFolders` / `canSelectMany`。返回选中的 `Uri[]`，取消时返回 `undefined` |
 | `createStatusBarItem(alignment?, priority?)` | 状态栏条目；每个扩展最多 5 条，全应用最多 12 条；文本上限 80 字 |
 | `createOutputChannel(name)` | 写入扩展日志，支持 `append/appendLine/replace/clear/info/warn/error/debug/trace` |
 | `createTextEditorDecorationType(options)` | 装饰类型；允许的 CSS 属性见 `DecorationRenderOptions` |
