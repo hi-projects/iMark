@@ -108,6 +108,75 @@ function withUniqueId(svg: string): string {
   return svg.split(oldId).join(`imark-mermaid-${++seq}`)
 }
 
+/**
+ * 流程图里的括号是语法字符(`(` 开始节点形状),不是普通文本。
+ *
+ * Mermaid 要求标签里出现括号时用双引号把整段标签包起来(`D{"reset() 成功?"}`),
+ * 但手写或模型生成的图经常直接写 `D{reset() 成功?}`。这里在解析失败时做一次
+ * 保守修复:只给「含括号、还没加引号」的节点标签补上双引号,让这类图也能渲染。
+ * 已经合法的源码不会走到这里;非流程图原样返回。
+ */
+function repairFlowchartLabels(source: string): string {
+  if (!isFlowchartSource(source)) return source
+  // 先遮住引号字符串、反引号字符串和注释行,避免把已带引号的标签 / init 指令再包一层
+  const saved: string[] = []
+  const masked = source.replace(/"[^"\n]*"|`[^`\n]*`|%%[^\n]*/g, match => {
+    const token = `\uE000${saved.length}\uE001`
+    saved.push(match)
+    return token
+  })
+  const shapes =
+    /\{\{([^{}\n]*)\}\}|\(\[([^\[\]\n]*)\]\)|\[\(([^\[\]\n]*)\)\]|\[\[([^\[\]\n]*)\]\]|\{([^{}\n]*)\}|\[([^\[\]\n]*)\]/g
+  const quote = (content: string): string | null => {
+    if (!/[()]/.test(content)) return null
+    const trimmed = content.trimStart()
+    if (trimmed.startsWith('"') || trimmed.startsWith('`') || content.includes('"')) return null
+    return `"${content}"`
+  }
+  const repaired = masked.replace(
+    shapes,
+    (whole, hex, stadium, cylinder, subroutine, diamond, square) => {
+      if (hex !== undefined) {
+        const q = quote(hex)
+        return q ? `{{${q}}}` : whole
+      }
+      if (stadium !== undefined) {
+        const q = quote(stadium)
+        return q ? `([${q}])` : whole
+      }
+      if (cylinder !== undefined) {
+        const q = quote(cylinder)
+        return q ? `[(${q})]` : whole
+      }
+      if (subroutine !== undefined) {
+        const q = quote(subroutine)
+        return q ? `[[${q}]]` : whole
+      }
+      if (diamond !== undefined) {
+        const q = quote(diamond)
+        return q ? `{${q}}` : whole
+      }
+      if (square !== undefined) {
+        const q = quote(square)
+        return q ? `[${q}]` : whole
+      }
+      return whole
+    }
+  )
+  return repaired.replace(/\uE000(\d+)\uE001/g, (_, index: string) => saved[Number(index)] ?? '')
+}
+
+/** 去掉 frontmatter / 注释 / 指令行后,第一行是不是 flowchart / graph */
+function isFlowchartSource(source: string): boolean {
+  const body = source.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '')
+  for (const raw of body.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line || line.startsWith('%%')) continue
+    return /^(?:flowchart|graph)(?:\s|$)/i.test(line)
+  }
+  return false
+}
+
 /** 渲染一段 mermaid 源码,返回内联 SVG;失败时 reject(调用方负责展示错误) */
 export function renderMermaid(source: string, theme: MermaidTheme): Promise<string> {
   const key = `${theme}\u0000${source}`
@@ -120,7 +189,19 @@ export function renderMermaid(source: string, theme: MermaidTheme): Promise<stri
     if (again !== undefined) return withUniqueId(again)
 
     const api = await loadMermaid(theme)
-    const result = await api.render(`imark-mermaid-${++seq}`, source)
+    let result
+    try {
+      result = await api.render(`imark-mermaid-${++seq}`, source)
+    } catch (err) {
+      // 解析失败时尝试补引号再渲染一次;仍失败就抛原始错误,错误信息才对应源码
+      const repaired = repairFlowchartLabels(source)
+      if (repaired === source) throw err
+      try {
+        result = await api.render(`imark-mermaid-${++seq}`, repaired)
+      } catch {
+        throw err
+      }
+    }
     cache.set(key, result.svg)
     if (cache.size > MAX_CACHE) {
       const oldest = cache.keys().next().value

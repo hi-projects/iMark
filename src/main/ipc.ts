@@ -40,6 +40,7 @@ import {
 import { getSettings, reloadSettingsFromDisk, saveSettings } from './settings'
 import { takePendingOpenFile } from './openFile'
 import { unwatchImage, watchImage } from './imageWatch'
+import { resolveImageFile } from './imageResolve'
 import { defaultEditorStatus, registerAsDefaultEditor } from './system'
 import { registerExtensionIpc } from './extensions/ipc'
 import { registerMarketIpc } from './market/ipc'
@@ -185,6 +186,10 @@ export function registerIpc(): void {
   ipcMain.on(IPC.ImageUnwatch, (_e, p: unknown) => {
     if (typeof p === 'string') unwatchImage(p)
   })
+
+  ipcMain.handle(IPC.ImageResolve, (_e, p: unknown) =>
+    resolveImageFile(typeof p === 'string' ? p : '')
+  )
 
   ipcMain.on(IPC.SaveDone, (_e, o: { ok: boolean }) => {
     handleSaveDone(o.ok)

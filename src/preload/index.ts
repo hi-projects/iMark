@@ -142,6 +142,8 @@ const api = {
   setDocPath: (path: string | null): void => ipcRenderer.send(IPC.DocPath, path),
   watchImage: (path: string): void => ipcRenderer.send(IPC.ImageWatch, path),
   unwatchImage: (path: string): void => ipcRenderer.send(IPC.ImageUnwatch, path),
+  resolveImagePath: (path: string): Promise<string | null> =>
+    request<string | null>(IPC.ImageResolve, path),
   onImageChanged: (cb: (path: string) => void): (() => void) =>
     subscribe<string>(IPC.ImageChanged, cb),
   notifySaveDone: (ok: boolean): void => ipcRenderer.send(IPC.SaveDone, { ok }),

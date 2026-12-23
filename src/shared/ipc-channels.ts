@@ -58,6 +58,8 @@ export const IPC = {
   ImageWatch: 'image:watch',
   ImageUnwatch: 'image:unwatch',
   ImageChanged: 'image:changed',
+  /** 渲染→主:把失效的本地图片路径按文件名回退成真实存在的路径(笔记挪目录后修复显示/操作) */
+  ImageResolve: 'image:resolve',
   MenuCommand: 'menu:command',
   SaveBeforeClose: 'app:save-before-close',
   SaveDone: 'app:save-done',

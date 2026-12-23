@@ -602,71 +602,15 @@ export class ImageWidget extends WidgetType {
     })
 
     // 本地 SVG 右上角给三个入口:在画布中打开、修改画布名称、删除画布。
-    let hideActionsCleanup: (() => void) | null = null
+    // 显隐交给 CSS :hover(见 editor.css 的 .cm-md-svg-actions),这里不再用 JS 跟踪,
+    // 避免指针离开/切窗口后 class 残留导致图标常驻。
     // 远程 SVG 没有本地文件可开;普通 SVG 在画布里是只读预览。
-    const svgPath = localSvgPath(this.src)
+    let svgPath = localSvgPath(this.src)
     if (svgPath) {
+      const svgBasePath = svgPath
       wrap.classList.add('cm-md-image-canvas')
       const actions = document.createElement('span')
       actions.className = 'cm-md-svg-actions'
-      let hideActionsTimer: ReturnType<typeof setTimeout> | null = null
-      let actionsTracking = false
-      const clearHideActionsTimer = (): void => {
-        if (hideActionsTimer) {
-          clearTimeout(hideActionsTimer)
-          hideActionsTimer = null
-        }
-      }
-      const stopActionsTracking = (): void => {
-        if (!actionsTracking) return
-        actionsTracking = false
-        document.removeEventListener('mousemove', onDocMouseMove, true)
-      }
-      const hideActions = (): void => {
-        clearHideActionsTimer()
-        stopActionsTracking()
-        wrap.classList.remove('cm-md-image-actions-visible')
-      }
-      const nearActionsZone = (e: MouseEvent): boolean => {
-        const imgRect = img.getBoundingClientRect()
-        const actionsRect = actions.getBoundingClientRect()
-        if (imgRect.width <= 0 || imgRect.height <= 0 || actionsRect.width <= 0) return false
-        const margin = 28
-        const left = Math.min(imgRect.left, actionsRect.left) - margin
-        const right = Math.max(imgRect.right, actionsRect.right) + margin
-        const top = Math.min(imgRect.top, actionsRect.top) - margin
-        const bottom = Math.max(imgRect.bottom, actionsRect.bottom) + margin
-        return (
-          e.clientX >= left &&
-          e.clientX <= right &&
-          e.clientY >= top &&
-          e.clientY <= bottom
-        )
-      }
-      const showActions = (): void => {
-        clearHideActionsTimer()
-        wrap.classList.add('cm-md-image-actions-visible')
-        if (!actionsTracking) {
-          actionsTracking = true
-          document.addEventListener('mousemove', onDocMouseMove, true)
-        }
-      }
-      const scheduleHideActions = (): void => {
-        clearHideActionsTimer()
-        hideActionsTimer = setTimeout(() => {
-          hideActionsTimer = null
-          hideActions()
-        }, 360)
-      }
-      const onDocMouseMove = (e: MouseEvent): void => {
-        if (nearActionsZone(e)) showActions()
-        else if (hideActionsTimer === null) scheduleHideActions()
-      }
-      img.addEventListener('mouseenter', showActions)
-      img.addEventListener('mouseleave', scheduleHideActions)
-      actions.addEventListener('mouseenter', showActions)
-      actions.addEventListener('mouseleave', scheduleHideActions)
-      hideActionsCleanup = hideActions
       const addAction = (
         className: string,
         title: string,
@@ -687,7 +631,18 @@ export class ImageWidget extends WidgetType {
         button.addEventListener('click', e => {
           e.preventDefault()
           e.stopPropagation()
-          void runExtensionCommand(command, [{ path: svgPath }], 'action')
+          void (async () => {
+            // 笔记挪过目录时 svgPath 是旧相对路径算出来的绝对路径;交给扩展前
+            // 按文件名回退成真实存在的那个文件,避免「找不到文件」。
+            let target = svgBasePath
+            try {
+              const resolved = await api.resolveImagePath(target)
+              if (resolved) target = resolved
+            } catch {
+              /* 解析失败就按原路径试 */
+            }
+            await runExtensionCommand(command, [{ path: target }], 'action')
+          })()
         })
         actions.appendChild(button)
       }
@@ -758,11 +713,26 @@ export class ImageWidget extends WidgetType {
     }
     const localPath = localImagePathFromSrc(this.src)
     const releaseWatch = localPath ? registerLocalImageReloader(localPath, reloadFromDisk) : null
+    // 笔记挪目录后旧路径监听不到真实文件变化:解析出实际路径后补一份监听,
+    // 画布保存时渲染态图片仍能实时刷新。
+    let releaseResolvedWatch: (() => void) | null = null
+    if (localPath) {
+      void api
+        .resolveImagePath(localPath)
+        .then(resolved => {
+          if (!resolved || resolved === localPath || !wrap.isConnected) return
+          if (svgPath && svgPath !== resolved) svgPath = resolved
+          releaseResolvedWatch = registerLocalImageReloader(resolved, reloadFromDisk)
+        })
+        .catch(() => {
+          /* 无法解析时保持原监听 */
+        })
+    }
     imageZoomCleanups.set(wrap, () => {
       clearPersistTimer()
       hideImageLoupe()
-      hideActionsCleanup?.()
       releaseWatch?.()
+      releaseResolvedWatch?.()
     })
     return wrap
   }

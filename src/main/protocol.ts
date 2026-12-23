@@ -4,6 +4,7 @@ import { protocol } from 'electron'
 import { getSettingsSync } from './settings'
 import { currentDocPath } from './window'
 import { isInsideAny } from './paths'
+import { resolveImageFile } from './imageResolve'
 
 const MIME: Record<string, string> = {
   png: 'image/png',
@@ -174,7 +175,18 @@ export function registerImarkProtocol(): void {
       if (!isInsideAny(allowedRoots(), p)) {
         return new Response('Outside allowed roots', { status: 403 })
       }
-      const buf = await fs.promises.readFile(p)
+      let buf: Buffer
+      try {
+        buf = await fs.promises.readFile(p)
+      } catch {
+        // 笔记移动过目录:相对路径失效,但文件还在仓库里。按文件名回退一次,
+        // 仍只在 allowedRoots 范围内读盘。
+        const resolved = await resolveImageFile(p)
+        if (!resolved || !isInsideAny(allowedRoots(), resolved)) {
+          return new Response('Not found', { status: 404 })
+        }
+        buf = await fs.promises.readFile(resolved)
+      }
       const preview = mime === 'image/svg+xml' ? fitCanvasPreview(buf) : null
       return new Response(preview ?? buf, {
         headers: { 'content-type': mime }

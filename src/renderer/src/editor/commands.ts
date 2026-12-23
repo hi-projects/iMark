@@ -5,7 +5,7 @@ import { EditorSelection, type ChangeSpec, type EditorState, type Line, type Tex
 import type { EditorView } from '@codemirror/view'
 import type { SyntaxNode } from '@lezer/common'
 import type { MenuCommandId } from '@shared/ipc-channels'
-import { getPendingFence } from './pendingFence'
+import { getPendingFence, pendingFenceCanComplete } from './pendingFence'
 import { getEmptyParagraphs, hardBreak, paragraphBreak, paragraphBreakAfter } from './emptyParagraph'
 import { isImeComposing } from './ime'
 import { fenceToolsConfig } from './advancedEditConfig'
@@ -1323,7 +1323,7 @@ export function completeFenceOnEnter(view: EditorView): boolean {
   const line = state.doc.lineAt(pos)
   if (pos !== line.to) return false
   // 只认刚敲出来、光标还停着的围栏行(见 pendingFence.ts)
-  if (getPendingFence(state) !== line.from) return false
+  if (getPendingFence(state) !== line.from || !pendingFenceCanComplete(state)) return false
   const opener = fenceAtLineStart(state, line)
   if (!opener) return false
   const prefix = fencePrefix(opener.prefix)

@@ -1554,6 +1554,8 @@
   min-height: 48px;
   color: var(--text-tertiary);
   font-size: calc(var(--editor-body-size) * 0.9);
+  /* 宿主行 line-height 归零会继承进来;文字状态补回正常行距 */
+  line-height: 1.5;
 }
 
 .cm-md-mermaid-error {
@@ -1562,6 +1564,8 @@
   font-size: calc(var(--editor-body-size) * 0.88);
   text-align: left;
   white-space: pre-wrap;
+  /* 多行报错没有正常行距会全部叠在同一行 */
+  line-height: 1.5;
 }
 
 /* 多行图表的后续行为空并折叠高度 */
@@ -1640,7 +1644,22 @@
   position: relative;
 }
 
-/* 本地 SVG 右上角的入口:平时隐藏,只有鼠标悬浮在画布上时才显示 */
+/*
+ * 本地 SVG 画布:在笔记里也包一层和 Mermaid/代码块一致的卡片。
+ * 纯图片(png/jpg 等)不加 .cm-md-image-canvas,保持原来的裸图片外观。
+ * 背景用 --bg-codeblock:画布预览已经剥掉白底,卡片底色让图在亮/暗主题下都有边界。
+ */
+.cm-md-image-canvas {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-codeblock);
+}
+
+/* 画布右上角入口:图标收在卡片内右上角(画布再大也不会超出视口),
+   平时隐藏,鼠标悬浮在画布卡片上时才显示 */
 .cm-md-svg-edit,
 .cm-md-svg-rename,
 .cm-md-svg-delete {
@@ -1657,45 +1676,26 @@
   background: var(--bg-editor);
   color: var(--text-tertiary);
   cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
   transition:
-    opacity 0.12s,
     background 0.12s,
     color 0.12s;
 }
 
-/*
- * 三个按钮装在一整块可悬停的操作区里:操作区左边压进图片 8px,
- * 鼠标从图片移到按钮途中始终落在 .cm-md-image 的子孙元素上,
- * 父级 :hover 不会断开,按钮就不会半路消失。
- */
 .cm-md-svg-actions {
   position: absolute;
-  z-index: 1;
-  top: -6px;
-  right: -90px;
+  z-index: 2;
+  top: 8px;
+  right: 8px;
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 98px;
-  height: 22px;
-  padding-left: 16px;
-  box-sizing: border-box;
+  opacity: 0;
   pointer-events: none;
+  transition: opacity 0.12s;
 }
 
-.cm-md-image:hover .cm-md-svg-actions,
-.cm-md-image-actions-visible .cm-md-svg-actions {
-  pointer-events: auto;
-}
-
-.cm-md-image:hover .cm-md-svg-edit,
-.cm-md-image:hover .cm-md-svg-rename,
-.cm-md-image:hover .cm-md-svg-delete,
-.cm-md-image-actions-visible .cm-md-svg-edit,
-.cm-md-image-actions-visible .cm-md-svg-rename,
-.cm-md-image-actions-visible .cm-md-svg-delete {
+.cm-md-image-canvas:hover .cm-md-svg-actions,
+.cm-md-image-canvas:focus-within .cm-md-svg-actions {
   opacity: 1;
   pointer-events: auto;
 }
@@ -1749,6 +1749,8 @@
  */
 .cm-md-image-canvas img {
   max-height: none;
+  margin: 0;
+  border-radius: 4px;
 }
 
 /* 悬浮滚轮缩放 / 已持久化的自定义宽度:放开显示上限,正文正常让位 */

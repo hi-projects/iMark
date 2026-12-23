@@ -1285,7 +1285,14 @@
   outline: none;
   background: var(--bg-editor);
   color: var(--text-primary);
-  font-family: var(--font-editor);
+  /*
+   * 优先用同时含中英文的中文字体:先前按 --font-editor 走 Segoe UI(本机落到
+   * DejaVu),输入中文时回退到中文字体,行盒 ascent/descent 变化把已输入的英文
+   * 整行顶偏一两像素。用同一套字体覆盖中英文后,中英文混排位置稳定。
+   */
+  font-family:
+    'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans SC',
+    'Hiragino Sans GB', 'Segoe UI', sans-serif;
   font-size: 13px;
 }
 

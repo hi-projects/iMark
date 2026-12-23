@@ -543,8 +543,16 @@ function styleParagraphTrim(ctx: RuleContext, para: SyntaxNode): void {
   }
 }
 
-/** 整行只有一张图片(可带持久化尺寸属性 `{width=...}`) —— 只有这种图片参与块间距 */
-const IMAGE_ONLY_LINE = /^\s*!\[[^\]]*\]\([^)]*\)(?:[ \t]*\{[^{}\n]*\})?\s*$/
+/**
+ * 整行只有一张图片(可带持久化尺寸属性 `{width=...}`) —— 只有这种图片参与块间距。
+ *
+ * 目标地址要同时接受 CommonMark 的 `<...>` 写法(里面可以有空格和 `()`),
+ * 否则像 `![](<../../.assets/foo()方法.svg>)` 这种带括号文件名的画布图片会被
+ * 当成普通正文段落:行上挂 `cm-md-para-trim-*` 的 `text-box-trim`,宽画布下
+ * 行盒高度被裁成一行文字,下面的代码块就会叠到画布卡片上。
+ */
+const IMAGE_ONLY_LINE =
+  /^\s*!\[[^\]]*\]\(\s*(?:<[^>\n]*>|(?:[^()\s]|\([^()\n]*\))+)(?:\s+["'][^"'\n]*["'])?\s*\)(?:[ \t]*\{[^{}\n]*\})?\s*$/
 
 function isImageOnlyLineText(text: string): boolean {
   return IMAGE_ONLY_LINE.test(text)

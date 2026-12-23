@@ -97,6 +97,11 @@ export interface WindowApi {
   setDocDirty(dirty: boolean, dirtyNames?: string[]): void
   /** 当前文档的绝对路径(没打开文件时 null)—— 主进程据此划定 imark:// 能读的范围 */
   setDocPath(path: string | null): void
+  /**
+   * 把失效的本地图片绝对路径按文件名回退成真实存在的路径。
+   * 原路径存在时原样返回;找不到返回 null(不扩大允许读取的根目录)。
+   */
+  resolveImagePath(path: string): Promise<string | null>
   /** 监听本地图片文件变化(只对外部真实变化推送,用于实时刷新渲染态图片/画布) */
   watchImage(path: string): void
   unwatchImage(path: string): void

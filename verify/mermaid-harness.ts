@@ -257,6 +257,13 @@ async function main(): Promise<void> {
     await done
     await sleep(1000)
     await focusEditor()
+    // 刷新会恢复上次的光标位置;统一把光标放到文末,否则可能落进围栏而退回源码态
+    await evalJs(`(() => {
+      const view = document.querySelector('.cm-content')?.cmTile?.root?.view
+      if (view) view.dispatch({ selection: { anchor: view.state.doc.length } })
+      return true
+    })()`)
+    await sleep(120)
   }
 
   // ---------- 1. 基本渲染 ----------
@@ -396,7 +403,7 @@ async function main(): Promise<void> {
   check('6 张图全部渲染出来', many?.ready === 6, JSON.stringify(many))
   check('没有任何错误框', many?.errors === 0, JSON.stringify(many))
   const types = await evalJs<string[]>(`
-    [...document.querySelectorAll('.cm-content .cm-md-mermaid-ready svg')]
+    [...document.querySelectorAll('.cm-content .cm-md-mermaid-ready > svg')]
       .map(svg => svg.getAttribute('aria-roledescription') || svg.getAttribute('data-diagram-type') || svg.id)`)
   console.log(`    (SVG 标识:${JSON.stringify(types)})`)
   check('每张图都有独立 id(没有互相踩临时容器)', new Set(types).size === 6, JSON.stringify(types))
@@ -421,6 +428,22 @@ async function main(): Promise<void> {
   check('出现了一个错误框', error === 1, String(error))
   const errorText = await evalJs<string>(`document.querySelector('.cm-md-mermaid-error')?.textContent ?? ''`)
   check('错误框里有说明文字', errorText.length > 10 && errorText.includes('Mermaid'), JSON.stringify(errorText))
+  const errorMetrics = await evalJs<{ lineHeight: number; fontSize: number; height: number }>(`
+    (() => {
+      const el = document.querySelector('.cm-md-mermaid-error')
+      const cs = getComputedStyle(el)
+      return {
+        lineHeight: parseFloat(cs.lineHeight),
+        fontSize: parseFloat(cs.fontSize),
+        height: el.getBoundingClientRect().height
+      }
+    })()`)
+  check(
+    '多行报错有正常行距(宿主行 line-height: 0 不能继承进来)',
+    errorMetrics.lineHeight >= errorMetrics.fontSize * 1.2 &&
+      errorMetrics.height >= errorMetrics.lineHeight * 2,
+    JSON.stringify(errorMetrics)
+  )
   check('错误块不会把源码留在屏幕上', (await widgetCount()) === 1, String(await widgetCount()))
   // 点进错误块仍然能改
   const errorSpot = await evalJs<{ x: number; y: number }>(`
@@ -432,6 +455,37 @@ async function main(): Promise<void> {
   wc.sendInputEvent({ type: 'mouseUp', x: errorSpot.x, y: errorSpot.y, button: 'left', clickCount: 1 })
   await sleep(500)
   check('点错误块也能回到源码修改', await cursorInFence(), `第 ${await cursorLine()} 行`)
+
+  // ---------- 5b. 标签里没加引号的括号 → 自动补引号后渲染 ----------
+
+  console.log('\n【5b】节点标签含未加引号的括号 → 自动补引号,照常渲染')
+  const parensDoc =
+    '# 括号标签\n\n' +
+    fence(
+      'mermaid',
+      [
+        'flowchart LR',
+        '  A{reset() 成功?} --> B[foo (bar)]',
+        '  B --> C([stadium (x)])',
+        '  C --> D[(cylinder (y))]'
+      ].join('\n')
+    ) +
+    '\n\n末尾\n'
+  await loadDoc(parensDoc)
+  const parensResult = await waitFor(
+    async () => ({ ready: await readyCount(), errors: await errorCount() }),
+    v => v.ready === 1 || v.errors === 1,
+    30000
+  )
+  check(
+    '含括号的流程图渲染成功',
+    parensResult?.ready === 1 && parensResult.errors === 0,
+    JSON.stringify(parensResult)
+  )
+  const parensLabels = await evalJs<string>(
+    `document.querySelector('.cm-content .cm-md-mermaid-ready svg')?.textContent ?? ''`
+  )
+  check('括号文字保留在渲染结果里', parensLabels.includes('reset() 成功?') && parensLabels.includes('foo (bar)'))
 
   // ---------- 6. 主题切换 → 重渲染 ----------
 
@@ -448,7 +502,7 @@ async function main(): Promise<void> {
   const rerendered = await waitFor(
     async () => ({
       fresh: await evalJs<number>(
-        `document.querySelectorAll('.cm-content .cm-md-mermaid-ready svg:not([data-before])').length`
+        `document.querySelectorAll('.cm-content .cm-md-mermaid-ready > svg:not([data-before])').length`
       ),
       errors: await errorCount()
     }),
