@@ -127,6 +127,11 @@ export interface Settings {
   /** 引用内部行间距(档);与正文行间距独立 */
   quoteLineSpace: number
   /**
+   * 一级标题下方是否显示横线(设置 → 样式 → 标题)。
+   * 只影响编辑器显示,不影响导出。
+   */
+  h1Underline: boolean
+  /**
    * 字号设置的语义版本。
    *
    * 旧版 settings.json 没有这个字段,那时的值是「基准」,实际正文 = 基准 × 1.375;

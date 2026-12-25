@@ -1117,26 +1117,27 @@ async function main(): Promise<void> {
   await key('Enter')
   {
     const doc = await docText()
-    check('源码:第一行是新段,和下面正文之间隔着一条空行', doc === '\n\n1\n', JSON.stringify(doc))
+    check('源码:第一行是新段,按一次回车只多一行', doc === '\n1\n', JSON.stringify(doc))
     const lines = await domLines()
     check(
       '第一行就是新段(可编辑的空段落),和下面的正文隔开段落间距',
-      lines.length === 4 &&
+      lines.length === 3 &&
         lines[0]?.text === '' &&
         /cm-md-empty-paragraph/.test(lines[0].cls) &&
         !/cm-md-block-gap/.test(lines[0].cls) &&
         !!lines[1] &&
-        /cm-md-block-gap-body/.test(lines[1].cls) &&
-        lines[2]?.text === '1',
+        /cm-md-block-pair/.test(lines[1].cls) &&
+        lines[1]?.text === '1' &&
+        lines[2]?.text === '',
       JSON.stringify(lines.map(l => `${JSON.stringify(l.text)}:${l.height}[${l.cls}]`))
     )
   }
-  const topBefore = (await domLines())[2]?.top ?? 0
+  const topBefore = (await domLines())[1]?.top ?? 0
   check('能点进这条新段', await clickDomLine(0))
   {
     const caret = await caretInfo()
     check('光标落在第一行', caret.line === 1 && caret.text === '', JSON.stringify(caret))
-    const topAfter = (await domLines())[2]?.top ?? 0
+    const topAfter = (await domLines())[1]?.top ?? 0
     check('点进去后下面那行没有往下挪', topAfter === topBefore, `${topBefore} → ${topAfter}`)
   }
   await type('X')

@@ -64,6 +64,23 @@ function applyQuoteLineSpace(value: number): void {
   document.documentElement.style.setProperty('--editor-quote-line-space', String(value))
 }
 
+/**
+ * 一级标题下划线(设置 → 样式 → 标题)。
+ * editor.css 的 .cm-md-h1 读这两个根变量:打开时是 1px 边框 + 4px 底部留白,
+ * 关闭时删掉变量(退回 none / 0),开关切换立即生效、不碰文档。
+ */
+function applyH1Underline(on: boolean): void {
+  appStore.h1Underline = on
+  const style = document.documentElement.style
+  if (on) {
+    style.setProperty('--md-h1-underline', '1px solid var(--border)')
+    style.setProperty('--md-h1-underline-pad', '4px')
+  } else {
+    style.removeProperty('--md-h1-underline')
+    style.removeProperty('--md-h1-underline-pad')
+  }
+}
+
 /** 全部有序配对 key,如 body-heading、heading-body……共 9 × 9 条 */
 const PAIR_KEYS: string[] = BLOCK_KINDS.flatMap(a => BLOCK_KINDS.map(b => `${a}-${b}`))
 
@@ -110,6 +127,7 @@ export function initEditorSettings(s: Settings): void {
   applyMathLineSpace(clampLineSpace(s.mathLineSpace, EDITOR_DEFAULTS.mathLineSpace))
   applyListLineSpace(clampLineSpace(s.listLineSpace, EDITOR_DEFAULTS.listLineSpace))
   applyQuoteLineSpace(clampLineSpace(s.quoteLineSpace, EDITOR_DEFAULTS.quoteLineSpace))
+  applyH1Underline(s.h1Underline !== false)
   applyCodeIndent(clampCodeIndentSize(s.codeIndentSize))
   applyPairGaps(s.pairGaps ?? {})
   restartAutoSave()
@@ -200,6 +218,11 @@ export async function setQuoteLineSpace(value: number): Promise<void> {
   await api.saveSettings({ quoteLineSpace: next })
 }
 
+export async function setH1Underline(on: boolean): Promise<void> {
+  applyH1Underline(on)
+  await api.saveSettings({ h1Underline: on })
+}
+
 export async function setCodeIndentSize(size: number): Promise<void> {
   const value = clampCodeIndentSize(size)
   applyCodeIndent(value)
@@ -227,6 +250,7 @@ export async function resetSpacingSettings(): Promise<void> {
   applyMathLineSpace(EDITOR_DEFAULTS.mathLineSpace)
   applyListLineSpace(EDITOR_DEFAULTS.listLineSpace)
   applyQuoteLineSpace(EDITOR_DEFAULTS.quoteLineSpace)
+  applyH1Underline(EDITOR_DEFAULTS.h1Underline)
   applyPairGaps({})
   await api.saveSettings({
     editorFontSize: EDITOR_DEFAULTS.editorFontSize,
@@ -235,6 +259,7 @@ export async function resetSpacingSettings(): Promise<void> {
     mathLineSpace: EDITOR_DEFAULTS.mathLineSpace,
     listLineSpace: EDITOR_DEFAULTS.listLineSpace,
     quoteLineSpace: EDITOR_DEFAULTS.quoteLineSpace,
+    h1Underline: EDITOR_DEFAULTS.h1Underline,
     pairGaps: {}
   })
 }
@@ -339,6 +364,7 @@ export async function resetEditorSettings(): Promise<void> {
   applyMathLineSpace(EDITOR_DEFAULTS.mathLineSpace)
   applyListLineSpace(EDITOR_DEFAULTS.listLineSpace)
   applyQuoteLineSpace(EDITOR_DEFAULTS.quoteLineSpace)
+  applyH1Underline(EDITOR_DEFAULTS.h1Underline)
   applyCodeIndent(EDITOR_DEFAULTS.codeIndentSize)
   applyPairGaps({})
   appStore.autoSaveMode = EDITOR_DEFAULTS.autoSaveMode

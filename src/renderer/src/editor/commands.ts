@@ -453,6 +453,15 @@ export function insertParagraph(view: EditorView): boolean {
     // `$$` 变成普通文本。文档最前面没有上一段要分隔,新段就是第一行。
     return breakAt(view, pos, lb + lb, pos === 0 ? 0 : lb.length)
   }
+  if (atFencedCodeStart(state, line, pos)) {
+    // 围栏代码块开围栏行行首回车:和正文行首一样在块前起一个新段,
+    // 不能把换行直接插进围栏源码(否则只是块前多一条被折叠的空行)
+    const prevBlank =
+      line.number === 1 || !/\S/.test(state.doc.line(line.number - 1).text)
+    return prevBlank
+      ? breakAt(view, pos, lb + lb, lb.length * 2)
+      : breakAt(view, pos, lb + lb + lb, lb.length * 3)
+  }
   const kind = bodyLineKind(state, line)
   if (kind === 'other') {
     // 代码块 / 公式块最后一行末尾回车:光标落到块后面那条新段落的行首。
@@ -511,8 +520,15 @@ export function insertParagraph(view: EditorView): boolean {
    * 那会落到新插入的空段落上,屏幕上光标从原行跳到了上方空行,像是位置错了。
    */
   if (pos === line.from) {
-    const prevBlank =
-      line.number === 1 || !/\S/.test(state.doc.line(line.number - 1).text)
+    /*
+     * 文首行首(第一行有内容、光标在行首):只补一条换行。新空段落与下面的
+     * 原行先相邻,视觉上和补两条换行一样(空段落整行 + 原行下移);用户开始
+     * 往新段落里输入时,leadingBlankParagraphSeparator 会自动补上分隔空行。
+     * 这样按一次回车在源码里只多出一行,而不是一上来就多出空段落 + 分隔两行
+     * (用户报告「按回车会不止出现一行」)。
+     */
+    if (line.number === 1) return breakAt(view, pos, lb, lb.length)
+    const prevBlank = !/\S/.test(state.doc.line(line.number - 1).text)
     return prevBlank
       ? breakAt(view, pos, lb + lb, lb.length * 2)
       : breakAt(view, pos, lb + lb + lb, lb.length * 3)
@@ -667,6 +683,22 @@ function breakAt(view: EditorView, pos: number, insert: string, caretOffset: num
     annotations: paragraphBreak.of(true)
   })
   return true
+}
+
+/**
+ * 光标是不是停在围栏代码块的开围栏行行首。
+ *
+ * 行首回车要在代码块前面起一个新段(和正文行首一致),不能把换行插进
+ * 代码块源码里 —— 那样源码里多出的空行会被渲染层当成结构空行折叠掉,
+ * 屏幕上什么都看不到,重新打开文件却凭空多出一条空行。
+ */
+function atFencedCodeStart(state: EditorState, line: Line, pos: number): boolean {
+  if (pos !== line.from) return false
+  let node: SyntaxNode | null = nodeAtLineStart(state, line)
+  while (node && node.name !== 'FencedCode') node = node.parent
+  if (!node || node.from !== line.from) return false
+  const first = node.firstChild
+  return !!first && first.name === 'CodeMark' && first.from >= line.from && first.from <= line.to
 }
 
 /**
@@ -1267,7 +1299,18 @@ function fenceAtLineStart(state: EditorState, line: Line): FenceOpener | null {
       return undefined
     }
   })
-  return found
+  if (found) return found
+  // 未闭合的 $$ / \[ 已不再产出 MathBlock 节点(见 math.ts),按行文本兜底识别
+  const match = /^((?:[ \t]*(?:>\s*|[-*+]\s+|\d+[.)]\s+))*[ \t]*)(\$\$|\\\[)[ \t]*$/.exec(
+    line.text
+  )
+  if (!match) return null
+  const fence = match[2]!
+  return {
+    fence,
+    close: fence === '\\[' ? '\\]' : fence,
+    prefix: match[1]!
+  }
 }
 
 /**

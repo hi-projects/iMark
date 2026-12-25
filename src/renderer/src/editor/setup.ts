@@ -17,7 +17,7 @@ import { acceptCompletionAndFinishFence, editorKeymap } from './keymap'
 import { fenceLanguageCompletion } from './fenceCompletion'
 import { mathExtension } from './math'
 import { pendingFenceField } from './pendingFence'
-import { emptyParagraphsField } from './emptyParagraph'
+import { emptyParagraphsField, leadingBlankParagraphSeparator } from './emptyParagraph'
 import { codeTabsField, codeTabsStripField } from './wysiwyg/codeTabs'
 import { emptyFenceDeleteFilter, emptyMathBlockDeleteFilter } from './fenceCleanup'
 import { imagePaste } from './imagePaste'
@@ -126,6 +126,8 @@ export function buildExtensions(
     EditorState.transactionFilter.of(tr => emptyFenceDeleteFilter(tr)),
     // 空公式块的 `$$` / `\[` 定界符删掉一个字符,整块一起删
     EditorState.transactionFilter.of(tr => emptyMathBlockDeleteFilter(tr)),
+    // 文首行首回车拆出的空段落:往里面输入时自动补上段落分隔空行
+    leadingBlankParagraphSeparator,
     lineBoxSelection(),
     clickCoordsFix(),
     editorTheme,

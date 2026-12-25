@@ -1,4 +1,11 @@
-import { Annotation, StateField, type EditorState } from '@codemirror/state'
+import {
+  Annotation,
+  ChangeSet,
+  EditorState,
+  StateEffect,
+  StateField,
+  Transaction
+} from '@codemirror/state'
 import { syntaxTree } from '@codemirror/language'
 import type { SyntaxNode } from '@lezer/common'
 
@@ -131,6 +138,50 @@ export const emptyParagraphsField = StateField.define<readonly number[]>({
     }
     return [...kept].sort((a, b) => a - b)
   }
+})
+
+/**
+ * 文档第一行行首回车会先只补一条换行(源码 `\nB`),让「按一次回车只出现一行」;
+ * 新空段落和下面的内容之间还没有分隔空行。用户往这条空段落里输入内容时,
+ * 在这里顺手在它下面补一条空行,变成 `X\n\nB`,保持两个段落互相独立 ——
+ * 否则 `X\nB` 会被 Markdown 当成同一段,原段落的行盒 / 配对间距会跟着跳。
+ *
+ * 只处理「第一行为空、第二行已有内容」且这次输入后原第二行仍紧跟在下一行
+ * 的结构;删除 / 拖放 / 撤销不触发,已有多行输入(粘贴)则在原内容前补空行。
+ */
+export const leadingBlankParagraphSeparator = EditorState.transactionFilter.of(tr => {
+  if (!tr.docChanged || !tr.isUserEvent('input')) return tr
+  if (tr.isUserEvent('input.delete') || tr.isUserEvent('input.drop')) return tr
+  const start = tr.startState
+  if (start.doc.lines < 2) return tr
+  const first = start.doc.line(1)
+  if (/\S/.test(first.text)) return tr
+  const oldSecond = start.doc.line(2)
+  if (!/\S/.test(oldSecond.text)) return tr
+
+  const newDoc = tr.newDoc
+  const newFirst = newDoc.line(1)
+  if (!/\S/.test(newFirst.text)) return tr
+  // 原来第二行的行首在新文档里还在哪里:它必须落在一个有内容的行首,
+  // 且上面一行也有内容(中间还没有空行分隔)
+  const mapped = tr.changes.mapPos(oldSecond.from, 1)
+  if (mapped > newDoc.length) return tr
+  const target = newDoc.lineAt(mapped)
+  if (target.from !== mapped || !/\S/.test(target.text)) return tr
+  if (target.number < 2) return tr
+  const prev = newDoc.line(target.number - 1)
+  if (!/\S/.test(prev.text)) return tr
+
+  const extra = ChangeSet.of({ from: mapped, insert: start.lineBreak }, newDoc.length)
+  return start.update({
+    changes: tr.changes.compose(extra),
+    selection: tr.newSelection.map(extra),
+    effects: StateEffect.mapEffects(tr.effects, extra),
+    userEvent: tr.annotation(Transaction.userEvent) ?? undefined,
+    scrollIntoView: tr.scrollIntoView,
+    // 已在 filter 里改好,不再递归过一遍
+    filter: false
+  })
 })
 
 /** 行首位置 pos 真的是一行的行首,且整行只有空白 */

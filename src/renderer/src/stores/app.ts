@@ -83,6 +83,8 @@ interface AppState {
   listLineSpace: number
   /** 引用内部行间距(档) */
   quoteLineSpace: number
+  /** 一级标题下方是否显示横线 */
+  h1Underline: boolean
   /** 代码块内 Tab 插入的空格数 */
   codeIndentSize: CodeIndentSize
   /** 块与块之间的配对间距(档,× 正文字号);key 为 `<上块>-<下块>` */
@@ -137,6 +139,7 @@ export const appStore = reactive<AppState>({
   mathLineSpace: 1,
   listLineSpace: 1,
   quoteLineSpace: 1,
+  h1Underline: true,
   codeIndentSize: 4,
   pairGaps: {},
   autoSavedAt: null,

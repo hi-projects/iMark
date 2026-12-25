@@ -31,6 +31,7 @@ import {
   setCodeIndentSize,
   setCodeLineSpace,
   setEditorFontSize,
+  setH1Underline,
   setLineWrapping,
   setListLineSpace,
   setMathLineSpace,
@@ -158,6 +159,7 @@ const globalSpacingChanged = computed(
     appStore.editorFontSize !== EDITOR_DEFAULTS.editorFontSize ||
     appStore.lineSpace !== EDITOR_DEFAULTS.lineSpace ||
     blockSpacingChanged.value ||
+    appStore.h1Underline !== EDITOR_DEFAULTS.h1Underline ||
     Object.values(appStore.pairGaps).some(value => value !== PAIR_SPACE_DEFAULT)
 )
 
@@ -981,6 +983,34 @@ onBeforeUnmount(() => {
                 <RotateCcw :size="13" />
                 <span>恢复默认样式</span>
               </button>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-section-head">
+              <div class="settings-section-title">标题</div>
+              <div class="settings-section-desc">调整标题显示样式</div>
+            </div>
+
+            <div class="settings-card settings-card-compact">
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <div class="settings-row-title">一级标题下划线</div>
+                  <div class="settings-row-desc">在一级标题下方显示一条横线</div>
+                </div>
+                <label
+                  class="settings-switch"
+                  :title="appStore.h1Underline ? '关闭一级标题下划线' : '开启一级标题下划线'"
+                >
+                  <input
+                    type="checkbox"
+                    data-h1-underline
+                    :checked="appStore.h1Underline"
+                    @change="setH1Underline(!appStore.h1Underline)"
+                  />
+                  <span class="settings-switch-track" />
+                </label>
+              </div>
             </div>
           </div>
 

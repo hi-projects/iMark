@@ -192,6 +192,27 @@ async function main(): Promise<void> {
     check('空段落没有变成正文', s.emptyLines.length === 1 && s.emptyLines[0].h > 20, JSON.stringify(s.emptyLines))
   }
 
+  console.log('\n【D】围栏代码块开围栏行行首回车:在块前起新段,屏幕上立即出现空段落')
+  await evalJs(`(() => {
+    const v = document.querySelector('.cm-content').cmTile.root.view
+    const text = '\u0060\u0060\u0060c++\\nint main() {}\\n\u0060\u0060\u0060\\n'
+    v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: text }, selection: { anchor: 0 } })
+    v.focus()
+    return true
+  })()`)
+  await sleep(350)
+  await enter()
+  {
+    const s = await snap()
+    check(
+      '源码:代码围栏前插入新段落和分隔空行',
+      s.doc === '\n\n\u0060\u0060\u0060c++\nint main() {}\n\u0060\u0060\u0060\n',
+      JSON.stringify(s.doc)
+    )
+    check('光标仍留在开围栏行行首', s.lineText === '\u0060\u0060\u0060c++' && s.head === s.lineFrom, JSON.stringify({ lineText: s.lineText, head: s.head, from: s.lineFrom }))
+    check('代码块前的新空段落可见(整行高)', s.emptyLines.length === 1 && s.emptyLines[0].h > 20, JSON.stringify(s.emptyLines))
+  }
+
   wc.send(IPC.MenuCommand, 'file:save')
   await sleep(700)
 

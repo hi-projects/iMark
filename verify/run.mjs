@@ -69,6 +69,8 @@ if (!name) {
         'spacing-ring',
         'spacing-preview-match',
         'block-inner-spacing',
+        'h1-underline',
+        'first-line-enter',
         'source-drag',
         'heading-spacing',
         'inline-code-selection',

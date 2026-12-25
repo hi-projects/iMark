@@ -230,6 +230,7 @@ function normalize(raw: Partial<Settings>): Settings {
     merged.pairGaps = clean
   }
   merged.lineWrapping = merged.lineWrapping !== false
+  merged.h1Underline = merged.h1Underline !== false
   merged.explorerWidth = clampSidebarWidth(merged.explorerWidth)
   merged.outlineWidth = clampSidebarWidth(merged.outlineWidth)
   return merged

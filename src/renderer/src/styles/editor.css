@@ -191,7 +191,13 @@
   line-height: 1.4;
 }
 
-.cm-md-h1 { font-size: 1.4545em; }
+/* 一级标题下划线(设置 → 样式 → 标题):由根变量控制,关闭时为 none、不占高度。
+   选择器保持普通 .cm-md-h1 特异性,用户自定义样式(后注入)仍能覆盖 */
+.cm-md-h1 {
+  font-size: 1.4545em;
+  border-bottom: var(--md-h1-underline, none);
+  padding-bottom: var(--md-h1-underline-pad, 0);
+}
 .cm-md-h2 { font-size: 1.2727em; }
 .cm-md-h3 { font-size: 1.0909em; }
 

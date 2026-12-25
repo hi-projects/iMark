@@ -202,12 +202,41 @@ function contextDepth(cx: BlockContext): number {
 }
 
 /**
+ * BlockContext 的内部字段(@lezer/markdown 的类型声明里标了 @internal/private)。
+ * 找不到收尾标记时需要把 nextLine() 探路造成的移动原样退回,让这一行按普通
+ * 正文重新解析;与 lineDepth/contextDepth 一样,版本由 lockfile 固定。
+ */
+interface InternalLine {
+  text: string
+  baseIndent: number
+  basePos: number
+  indent: number
+  pos: number
+  next: number
+  depth: number
+  markers: unknown[]
+}
+
+interface InternalBlockContext {
+  lineStart: number
+  absoluteLineStart: number
+  absoluteLineEnd: number
+  rangeI: number
+  atEnd: boolean
+  line: InternalLine
+  stack: { end?: number }[]
+}
+
+/**
  * 块级公式:从行首开标记一直吞到收尾标记。
  *
- * 收尾标记找不到时(用户刚打出开头的 `$$` / `\[`)按围栏代码块的办法处理——
- * 一直吃到容器/文档末尾。这样 `+`、`-`、`>` 这些行首标记不会再有机会
- * 从公式中间插进来;光标还在公式里时 wysiwyg 本来就显示源码态,
- * 不会出现整块被 widget 吞掉的情况。
+ * 收尾标记找不到时(用户刚打出开头的 `$$` / `\[`,或文件里本来就留着半截)
+ * **不成立为公式块**:退回当前行,按普通正文/列表解析(与导出侧 markdown-it
+ * 的块规则一致)。否则块解析会把后面的正文一路吞进 MathContent,光标一离开
+ * 就渲染成空公式 / 源码块,甚至和下方别的公式定界符误配对。
+ *
+ * 探路时 nextLine() 会移动 BlockContext 的内部游标,所以未闭合时要先恢复
+ * 行状态再返回 false。
  */
 function createMathBlockParser(fence: MathFence): BlockParser {
   const openLen = fence.open.length
@@ -254,6 +283,25 @@ function createMathBlockParser(fence: MathFence): BlockParser {
        * 文档位置上夹在公式中间,整段切片会把它们混进 TeX 源码。
        * 拼回源码时补换行,见下面的 mathSource()。
        */
+      const internal = cx as unknown as InternalBlockContext
+      const savedLine = {
+        text: line.text,
+        baseIndent: line.baseIndent,
+        basePos: line.basePos,
+        indent: line.indent,
+        pos: line.pos,
+        next: line.next,
+        depth: lineDepth(line),
+        markers: [...internal.line.markers]
+      }
+      const saved = {
+        lineStart: cx.lineStart,
+        absoluteLineStart: internal.absoluteLineStart,
+        absoluteLineEnd: internal.absoluteLineEnd,
+        rangeI: internal.rangeI,
+        atEnd: internal.atEnd,
+        stackEnds: internal.stack.map(block => block.end)
+      }
       const segments: Array<{ from: number; to: number }> = [
         { from: from + openLen, to: cx.lineStart + line.text.length }
       ]
@@ -272,11 +320,34 @@ function createMathBlockParser(fence: MathFence): BlockParser {
         segments.push({ from: lineFrom, to: cx.lineStart + line.text.length })
       }
 
-      const closed = closeFrom >= 0
-      const end = closed ? closeFrom + closeLen : cx.prevLineEnd()
+      if (closeFrom < 0) {
+        // 未闭合:把探路推进的游标与当前行状态原样恢复(注意不能简单 readLine,
+        // 那会把这一行已经吃进来的列表/引用前缀退掉,导致块解析器原地打转)
+        cx.lineStart = saved.lineStart
+        internal.absoluteLineStart = saved.absoluteLineStart
+        internal.absoluteLineEnd = saved.absoluteLineEnd
+        internal.rangeI = saved.rangeI
+        internal.atEnd = saved.atEnd
+        internal.stack.forEach((block, i) => {
+          block.end = saved.stackEnds[i]
+        })
+        const target = line as unknown as InternalLine
+        target.text = savedLine.text
+        target.baseIndent = savedLine.baseIndent
+        target.basePos = savedLine.basePos
+        target.indent = savedLine.indent
+        target.pos = savedLine.pos
+        target.next = savedLine.next
+        target.depth = savedLine.depth
+        target.markers.length = 0
+        target.markers.push(...savedLine.markers)
+        return false
+      }
+
+      const end = closeFrom + closeLen
       const children = [cx.elt('MathMark', from, from + openLen)]
       for (const seg of segments) children.push(cx.elt('MathContent', seg.from, seg.to))
-      if (closed) children.push(cx.elt('MathMark', closeFrom, closeFrom + closeLen))
+      children.push(cx.elt('MathMark', closeFrom, closeFrom + closeLen))
       cx.addElement(cx.elt('MathBlock', from, end, children))
       return true
     },

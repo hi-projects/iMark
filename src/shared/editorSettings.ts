@@ -121,6 +121,8 @@ export const EDITOR_DEFAULTS = {
   listLineSpace: LINE_SPACE_DEFAULT,
   /** 引用内部行间距(档);与正文行间距独立 */
   quoteLineSpace: LINE_SPACE_DEFAULT,
+  /** 一级标题下方是否显示横线(默认显示,与常见文档标题分隔线一致) */
+  h1Underline: true,
   /** 与 Obsidian 的 Tab size 默认档一致 */
   codeIndentSize: 4,
   /** 块与块之间的配对间距(档);未出现的配对按 1 档 */

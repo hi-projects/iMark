@@ -144,8 +144,8 @@ async function main(): Promise<void> {
   const afterEnter = await state()
   const original = await lastAbox()
   console.log(`     ${JSON.stringify(afterEnter)} 原段落=${JSON.stringify(original)}`)
-  check('光标留在原行行首', afterEnter.headLine === 3 && afterEnter.head === 2, `line ${afterEnter.headLine} head ${afterEnter.head}`)
-  check('新段落与原文之间有一条空行', afterEnter.doc.startsWith('\n\n阿'), JSON.stringify(afterEnter.doc))
+  check('光标留在原行行首', afterEnter.headLine === 2 && afterEnter.head === 1, `line ${afterEnter.headLine} head ${afterEnter.head}`)
+  check('按一次回车只多一行(新空段落就是第一行)', afterEnter.doc.startsWith('\n阿'), JSON.stringify(afterEnter.doc))
 
   // ---------- B 移到新段落输入 ----------
   console.log('\n【B】移到新段落输入')

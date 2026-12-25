@@ -2840,6 +2840,13 @@ export class WysiwygPlugin {
           if (n < 1 || n > state.doc.lines) return false
           const target = state.doc.line(n)
           if (!/\S/.test(target.text)) return false
+          /*
+           * 文首行首回车拆出的空段落(src 是 `\nB`):和下面内容暂时紧贴,
+           * 但往空段落里输入时 leadingBlankParagraphSeparator 会自动补分隔
+           * 空行,之后它就是独立段落 —— 这里不能按「会并成同一段」跳过下侧裁切,
+           * 否则空着与敲第一个字后的行盒高度差几像素,原段落会跟着跳一下。
+           */
+          if (line.number === 1 && !/\S/.test(line.text) && dir === 1) return false
           const kind = ctx.blockKindAt(target.from)
           // 引用里的 lazy continuation(行首没有 `>`)也按正文算
           return kind === 'body' || (kind === 'quote' && !/^[ \t]*>/.test(target.text))
