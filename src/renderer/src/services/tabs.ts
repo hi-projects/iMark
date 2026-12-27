@@ -120,6 +120,8 @@ function notifyDocumentEvent(event: TabDocumentEvent): void {
  * 正常用户操作(打开/关闭/拖动)后会重新同步成当前标签顺序。
  */
 let desiredOrder: SessionTabRef[] = []
+/** 恢复会话时希望最后激活的扩展面板;等面板标签出现后自动切过去 */
+let pendingActiveRef: SessionTabRef | null = null
 
 function tabRefOf(tab: DocTab): SessionTabRef | null {
   if (tab.kind === 'webview') {
@@ -150,8 +152,20 @@ export function sessionTabOrder(): SessionTabRef[] {
   return orderFromTabs()
 }
 
+export function tabBySessionRef(ref: SessionTabRef | null): DocTab | null {
+  if (!ref) return null
+  return appStore.tabs.find(tab => sameTabRef(tabRefOf(tab), ref)) ?? null
+}
+
 /** 启动/恢复会话前载入上次保存的标签顺序,并让已在场的标签先按它排一次 */
-export function setSessionTabOrder(order: readonly SessionTabRef[]): void {
+export function setSessionTabOrder(
+  order: readonly SessionTabRef[],
+  active?: SessionTabRef | null
+): void {
+  pendingActiveRef =
+    active && active.kind === 'webview' && typeof active.id === 'string' && active.id
+      ? { kind: 'webview', id: active.id }
+      : null
   desiredOrder = []
   for (const item of order) {
     if (!item || typeof item.id !== 'string' || !item.id) continue
@@ -376,11 +390,13 @@ export function webviewTabByPanel(panelId: string): DocTab | null {
 
 /** 创建/更新一个扩展标签。同一面板永远只有一个标签 */
 export function addWebviewTab(input: WebviewTabInput): DocTab {
+  const ref: SessionTabRef = { kind: 'webview', id: input.panelId }
+  const prefersActive = sameTabRef(ref, pendingActiveRef)
   const existing = webviewTabByPanel(input.panelId)
   if (existing) {
     updateWebviewTab(input.panelId, input)
-    if (input.activate !== false && appStore.activeTabId !== existing.id) {
-      activateTab(existing.id)
+    if ((input.activate !== false || prefersActive) && appStore.activeTabId !== existing.id) {
+      activateTab(existing.id, { persist: input.persist })
     }
     return existing
   }
@@ -399,7 +415,6 @@ export function addWebviewTab(input: WebviewTabInput): DocTab {
     outline: []
   }
   // 恢复上次会话时按保存的混排顺序插入;普通新打开的面板仍插在当前标签右边
-  const ref: SessionTabRef = { kind: 'webview', id: input.panelId }
   const ordered = desiredIndexFor(ref)
   const current = activeTab()
   const at =
@@ -407,7 +422,10 @@ export function addWebviewTab(input: WebviewTabInput): DocTab {
     (current ? appStore.tabs.findIndex(t => t.id === current.id) + 1 : appStore.tabs.length)
   appStore.tabs.splice(at, 0, tab)
   if (!ordered.found) syncDesiredOrder()
-  if (input.activate !== false) activateTab(tab.id)
+  // 上次关闭时正停在某个扩展标签(画布):等它恢复出来后切回去,不抢/不留在笔记
+  if (input.activate !== false || prefersActive) {
+    activateTab(tab.id, { persist: input.persist })
+  }
   if (input.persist !== false) persistSession()
   return tab
 }
@@ -530,6 +548,11 @@ function mountTabState(id: string, view: EditorView): void {
 export function activateTab(id: string, opts?: { focus?: boolean; persist?: boolean }): void {
   const tab = tabById(id)
   if (!tab) return
+
+  if (pendingActiveRef) {
+    if (sameTabRef(tabRefOf(tab), pendingActiveRef)) pendingActiveRef = null
+    else if (opts?.persist !== false) pendingActiveRef = null
+  }
 
   if (appStore.activeTabId !== id) {
     captureActiveTab()
@@ -891,6 +914,7 @@ export function sessionSnapshot(): {
   lastFile: string | null
   docPositions: Record<string, DocumentPosition>
   tabOrder: SessionTabRef[]
+  activeTab: SessionTabRef | null
 } {
   const openFiles = appStore.tabs
     .map(t => t.filePath)
@@ -901,11 +925,14 @@ export function sessionSnapshot(): {
     const position = positionOfTab(tab.id)
     if (position) docPositions[tab.filePath] = position
   }
+  const current = activeTab()
   return {
     openFiles,
-    lastFile: activeTab()?.filePath ?? null,
+    lastFile: current?.filePath ?? null,
     docPositions,
-    tabOrder: orderFromTabs()
+    tabOrder: orderFromTabs(),
+    // 等扩展面板恢复期间保留用户上次停在的面板(避免被临时激活的笔记覆盖)
+    activeTab: pendingActiveRef ?? (current ? tabRefOf(current) : null)
   }
 }
 

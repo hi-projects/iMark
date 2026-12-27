@@ -608,6 +608,84 @@ async function main(): Promise<void> {
   }
 
   // ------------------------------------------------------------------
+  console.log('\n【L】上次停在画布标签上 → 重启后仍激活画布')
+  {
+    const thirdNote = join(vault, '第三页.md')
+    const activePanel = {
+      type: 'webview.create',
+      restored: true,
+      panel: {
+        panelId: 'restored-active-panel',
+        extensionId: 'idraw.canvas',
+        viewType: 'idraw.canvas',
+        title: '流程图.svg',
+        status: 'idle',
+        presentation: 'tab',
+        width: 0,
+        height: 0,
+        transparent: false,
+        anchor: 'bottom-right',
+        visible: true,
+        active: false,
+        dirty: false,
+        retainContextWhenHidden: true,
+        html: '<!doctype html><title>canvas</title>',
+        token: 'c'.repeat(32)
+      }
+    }
+    await saveSettings({
+      skipVaultPicker: true,
+      // 画布激活时 activeTab 指向扩展面板,lastFile 为空(画布没有文档路径)
+      lastFile: null,
+      openFiles: [note, thirdNote],
+      docPositions: {},
+      tabOrder: [
+        { kind: 'file', id: note },
+        { kind: 'webview', id: 'restored-active-panel' },
+        { kind: 'file', id: thirdNote }
+      ],
+      activeTab: { kind: 'webview', id: 'restored-active-panel' },
+      vaults: [vault],
+      vaultPath: vault
+    })
+    const win = await openWindow('editor', w => {
+      setTimeout(() => {
+        if (!w.isDestroyed()) w.webContents.send(IPC.ExtensionToRenderer, activePanel)
+      }, 300)
+    })
+    check(
+      '画布恢复后成为活动标签',
+      await waitFor(
+        win,
+        `document.querySelector('.tab-active .tab-title')?.textContent?.trim() === '流程图.svg'`,
+        6000
+      ),
+      JSON.stringify(
+        await evalJs<string>(
+          win,
+          `[...document.querySelectorAll('.tab-bar .tab')].map(el => (el.classList.contains('tab-active') ? '*' : '') + (el.querySelector('.tab-title')?.textContent?.trim() ?? '')).join('|')`
+        )
+      )
+    )
+    check(
+      '笔记标签仍在后台',
+      await evalJs<boolean>(
+        win,
+        `[...document.querySelectorAll('.tab-bar .tab .tab-title')].map(el => el.textContent?.trim()).join('|') === '笔记|流程图.svg|第三页'`
+      )
+    )
+    check(
+      '激活页写回 settings.activeTab 为画布',
+      await waitSettings(s => {
+        const active = s.activeTab as { kind?: string; id?: string } | null | undefined
+        return active?.kind === 'webview' && active?.id === 'restored-active-panel'
+      }),
+      JSON.stringify((await readSettings()).activeTab)
+    )
+    await closeWindow(win)
+  }
+
+  // ------------------------------------------------------------------
   console.log('\n【I】关闭时保存文档内选区与滚动位置,重启后恢复')
   {
     const longNote = join(vault, '长文档.md')

@@ -99,6 +99,8 @@ export interface Settings {
    * 重启/重新打开仓库后扩展标签与文档标签的相对位置会随恢复先后乱掉。
    */
   tabOrder: SessionTabRef[]
+  /** 上次关闭时激活的标签(文档或扩展面板);null 表示无/未记录 */
+  activeTab: SessionTabRef | null
   /** 自动保存方式(设置面板「编辑器」页) */
   autoSaveMode: AutoSaveMode
   /**

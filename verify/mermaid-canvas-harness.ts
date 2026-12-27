@@ -400,6 +400,80 @@ async function main(): Promise<void> {
     await waitFor("!document.querySelector('.tab-active.tab-dirty')", 4000)
   )
 
+  // 回归:上一次编辑排下的自动保存定时器不能在下一轮拖动中途 flush 掉手势
+  const dragOne = await inFrame<boolean>(`(() => {
+    const surface = document.querySelector('.canvas-surface')
+    const world = document.querySelector('.canvas-world')
+    const node = document.querySelector('[data-idraw-node]')
+    if (!surface || !world || !node) return false
+    const wm = /translate\\(([-\\d.]+) ([-\\d.]+)\\) scale\\(([-\\d.]+)\\)/.exec(world.getAttribute('transform'))
+    const nm = /translate\\(([-\\d.]+) ([-\\d.]+)\\)/.exec(node.getAttribute('transform'))
+    if (!wm || !nm) return false
+    const tx = +wm[1], ty = +wm[2], scale = +wm[3]
+    const box = node.getBBox()
+    const r = surface.getBoundingClientRect()
+    const x = r.left + tx + (+nm[1] + box.width / 2) * scale
+    const y = r.top + ty + (+nm[2] + box.height / 2) * scale
+    const fire = (type, px, py, buttons) => surface.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, clientX: px, clientY: py,
+      button: 0, buttons, pointerId: 1, isPrimary: true, pointerType: 'mouse'
+    }))
+    fire('pointerdown', x, y, 1)
+    fire('pointermove', x + 24 * scale, y + 12 * scale, 1)
+    fire('pointerup', x + 24 * scale, y + 12 * scale, 0)
+    return true
+  })()`)
+  check('回归准备:先提交一次拖动以排下自动保存', dragOne)
+  await sleep(80)
+  const holdStart = await inFrame<{ ok: boolean; startX: number; startY: number }>(`(() => {
+    const surface = document.querySelector('.canvas-surface')
+    const world = document.querySelector('.canvas-world')
+    const node = document.querySelector('[data-idraw-node]')
+    if (!surface || !world || !node) return { ok: false, startX: 0, startY: 0 }
+    const wm = /translate\\(([-\\d.]+) ([-\\d.]+)\\) scale\\(([-\\d.]+)\\)/.exec(world.getAttribute('transform'))
+    const nm = /translate\\(([-\\d.]+) ([-\\d.]+)\\)/.exec(node.getAttribute('transform'))
+    if (!wm || !nm) return { ok: false, startX: 0, startY: 0 }
+    const tx = +wm[1], ty = +wm[2], scale = +wm[3]
+    const box = node.getBBox()
+    const r = surface.getBoundingClientRect()
+    const x = r.left + tx + (+nm[1] + box.width / 2) * scale
+    const y = r.top + ty + (+nm[2] + box.height / 2) * scale
+    const fire = (type, px, py, buttons) => surface.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, clientX: px, clientY: py,
+      button: 0, buttons, pointerId: 1, isPrimary: true, pointerType: 'mouse'
+    }))
+    globalThis.__verifyHold = { surface, scale, x, y }
+    fire('pointerdown', x, y, 1)
+    fire('pointermove', x + 36 * scale, y + 18 * scale, 1)
+    return { ok: true, startX: +nm[1], startY: +nm[2] }
+  })()`)
+  check('回归准备:按住第二个节点进入拖动', holdStart.ok)
+  // 超过默认 1 秒自动保存间隔仍保持按住;旧逻辑会在这里被 rt.flush() 结束拖动
+  await sleep(1450)
+  const holdEnd = await inFrame<{ dx: number; dy: number }>(`(() => {
+    const state = globalThis.__verifyHold
+    const surface = document.querySelector('.canvas-surface')
+    const node = document.querySelector('[data-idraw-node]')
+    if (!state || !surface || !node) return { dx: 0, dy: 0 }
+    const { scale, x, y } = state
+    const fire = (type, px, py, buttons) => surface.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, clientX: px, clientY: py,
+      button: 0, buttons, pointerId: 1, isPrimary: true, pointerType: 'mouse'
+    }))
+    fire('pointermove', x + 72 * scale, y + 36 * scale, 1)
+    fire('pointerup', x + 72 * scale, y + 36 * scale, 0)
+    const nm = /translate\\(([-\\d.]+) ([-\\d.]+)\\)/.exec(node.getAttribute('transform'))
+    if (!nm) return { dx: 0, dy: 0 }
+    return { dx: +nm[1] - ${holdStart.startX}, dy: +nm[2] - ${holdStart.startY} }
+  })()`)
+  check(
+    '自动保存等待期间拖动不被打断',
+    holdEnd.dx > 55 && holdEnd.dy > 27,
+    JSON.stringify(holdEnd)
+  )
+  await sleep(150)
+  await waitFor("!document.querySelector('.tab-active.tab-dirty')", 6000)
+
   // 主进程在保存完成后回原笔记把 Mermaid 代码块替换成图片引用
   await sleep(600)
   check('切回笔记', await clickTab('笔记'))

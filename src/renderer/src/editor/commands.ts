@@ -969,9 +969,15 @@ function deleteVisibleBlankRow(view: EditorView, line: Line): boolean {
  *   - 下一段已经敲了字 / 是标题:文字接上来(标题的 `# ` 一起删掉),与行首
  *     退格并段的结果一致。
  *
- * 只处理光标在当前行行尾、当前行是正文段落的情况。段内软换行 / 硬换行、
+ * 只处理光标在当前行行尾、当前行是正文段落或标题的情况。段内软换行 / 硬换行、
  * 列表 / 引用 / 代码 / 表格、下一块不是正文或标题时都交给默认 Delete;
  * 文件里手写的结尾空行也不当成段落,仍走默认命令。
+ *
+ * 标题行同样接管(之前交给默认命令,一次只删一条换行):源码里的连续空行在
+ * 屏幕上会折叠成零高的结构空行,按多次 Delete 视觉上毫无变化;「空标题标记
+ * + 空行 + 下一段」要按 Delete 把下一段并入标题时,一次跳过全部折叠空行并
+ * 并进来,和正文段落的 Delete 一致。当前行标题标记保留,并进来的是下一段文
+ * 字(不再是合并两段正文)。
  */
 export function deleteParagraphBreakForward(view: EditorView): boolean {
   const state = view.state
@@ -988,7 +994,7 @@ export function deleteParagraphBreakForward(view: EditorView): boolean {
     return deleteVisibleBlankRow(view, line)
   }
   if (sel.head !== line.to) return false
-  if (kind !== 'plain') return false
+  if (kind !== 'plain' && kind !== 'heading') return false
 
   // 跳过段落分隔空行,找下一块
   let n = line.number + 1

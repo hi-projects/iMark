@@ -10,8 +10,9 @@
  *   · 回车建出的空段落:Delete 一次整段收回(源码回到 `阿\n`);
  *   · 新段已经敲了字 / 是标题:文字接上来,标题的 `# ` 一起删掉;
  *   · 连续回车建出多条空段落时,一次收回一段;
+ *   · 标题行尾 Delete 与正文一致:一次跳过折叠空行,把下一段文字并进标题;
  *   · 列表、段内软换行、文件里手写的结尾空行仍走默认 Delete;
- *   · 光标不在行尾 / 当前行是标题时不接管。
+ *   · 光标不在行尾时不接管。
  *
  * 跑法(仓库根目录;改了 src/renderer/** 之后先 `npx electron-vite build`):
  *   xvfb-run -a node verify/run.mjs delete-forward
@@ -257,13 +258,15 @@ async function main(): Promise<void> {
     check('落盘:默认命令只删一条换行', src === '阿\n\n', JSON.stringify(src))
   }
 
-  console.log('\n【8】当前行是标题时不接管')
+  console.log('\n【8】当前行是标题:Delete 同样一次把下一段并进标题行')
   await loadDoc('# 标题\n\n乙\n')
   await setCaret(4) // 标题行行尾
   await key('Delete')
   {
     const src = await docText()
-    check('落盘:标题后面的换行被删掉,标题本身不变', src === '# 标题\n乙\n', JSON.stringify(src))
+    const caret = await caretInfo()
+    check('落盘:段落分隔跳过,下一段文字并进标题', src === '# 标题乙\n', JSON.stringify(src))
+    check('光标留在标题文字末尾(接缝处)', caret.line === 1 && caret.head === 4, JSON.stringify(caret))
   }
 
   // ---------- 9. 连续回车:一次收回一段 ----------

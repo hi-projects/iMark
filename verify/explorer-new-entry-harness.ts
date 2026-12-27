@@ -554,16 +554,16 @@ async function main(): Promise<void> {
   await sleep(200)
 
   // ---------- H ----------
-  console.log('\n【H】工具栏不再有资产按钮;设置页有「资产管理」入口')
+  console.log('\n【H】工具栏不再有资产按钮;设置页有「资产」入口')
   check(
-    '工具栏没有资产管理按钮',
+    '工具栏没有资产按钮',
     await evalJs<boolean>(`!document.querySelector('.explorer-header button[title="资产管理器"], .explorer-header button[data-explorer-assets]')`)
   )
   await evalJs(`(() => { document.querySelector('.status-bar button[title^="设置"]')?.click(); return true })()`)
   check('打开设置面板', await waitFor(`document.querySelector('.settings-dialog')`))
   check(
-    '设置左栏有「资产管理」入口',
-    await evalJs<boolean>(`!![...document.querySelectorAll('.settings-nav-item')].find(el => el.textContent?.trim() === '资产管理')`)
+    '设置左栏有「资产」入口',
+    await evalJs<boolean>(`!![...document.querySelectorAll('.settings-nav-item')].find(el => el.textContent?.trim() === '资产')`)
   )
   await evalJs(`(() => { document.querySelector('.settings-close')?.click(); return true })()`)
   await sleep(200)

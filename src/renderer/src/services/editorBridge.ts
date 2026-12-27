@@ -107,7 +107,7 @@ const uriByTab = new Map<string, string>()
 
 let ready = false
 let suppressSelection = false
-let lastContextKey = ''
+let lastContext: ExtensionContextKeys | null = null
 
 function send(message: RendererToMainMessage): void {
   try {
@@ -205,9 +205,17 @@ function buildContext(): ExtensionContextKeys {
 function sendContext(): void {
   if (!ready) return
   const context = buildContext()
-  const key = JSON.stringify(context)
-  if (key === lastContextKey) return
-  lastContextKey = key
+  if (lastContext) {
+    let same = true
+    for (const key of Object.keys(lastContext) as (keyof ExtensionContextKeys)[]) {
+      if (lastContext[key] !== context[key]) {
+        same = false
+        break
+      }
+    }
+    if (same) return
+  }
+  lastContext = context
   send({ type: 'editor.contextChanged', context })
 }
 
@@ -273,7 +281,7 @@ function primeTabs(): void {
 export function notifyEditorReady(): void {
   primeTabs()
   ready = true
-  lastContextKey = ''
+  lastContext = null
   const tab = activeTab()
   const activeUri = tab ? (uriByTab.get(tab.id) ?? null) : null
   send({
@@ -352,7 +360,8 @@ function onEditorUpdate(update: ViewUpdate): void {
   if ((update.docChanged || update.selectionSet) && !suppressSelection) {
     sendSelection(update.state)
   }
-  if (update.docChanged || update.selectionSet) sendContext()
+  // context 不含选区;焦点 / 标签 / 脏标记变化各有自己的通知入口
+  if (update.docChanged) sendContext()
 }
 
 function onTabEvent(event: TabDocumentEvent): void {
@@ -787,6 +796,6 @@ export function initEditorBridge(): () => void {
     ready = false
     uriByTab.clear()
     versions.clear()
-    lastContextKey = ''
+    lastContext = null
   }
 }

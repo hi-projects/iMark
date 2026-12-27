@@ -1,9 +1,9 @@
 /**
- * 资产管理(设置 → 资产管理)验收。
+ * 资产(设置 → 资产)验收。
  *
  * 断言:
- *   A 文件树工具栏已去掉资产管理按钮;设置左栏有「资产管理」入口且排在「系统」上方,
- *     页面标题为「资产管理」
+ *   A 文件树工具栏已去掉资产按钮;设置左栏有「资产」入口且排在「系统」上方,
+ *     页面标题为「资产」
  *   B 内容在设置卡片内;刷新 / 移除未关联 / 打开资产目录都是图标按钮;
  *     列出仓库 .assets/ 里的每个资产及大小 / 引用数,行内不直接显示关联文档,
  *     悬停资产行才浮出关联文档位置与预览图(滚动滚轮可缩放);未关联资产有标记
@@ -179,7 +179,7 @@ async function main(): Promise<void> {
   // ---------- A ----------
   console.log('\n【A】设置页入口与位置')
   check(
-    '文件树工具栏不再有资产管理按钮',
+    '文件树工具栏不再有资产按钮',
     await evalJs<boolean>(`!document.querySelector('.explorer-header button[title="资产管理器"], .explorer-header button[data-explorer-assets]')`)
   )
   await evalJs(`(() => { document.querySelector('.status-bar button[title^="设置"]')?.click(); return true })()`)
@@ -188,30 +188,30 @@ async function main(): Promise<void> {
     const items = [...document.querySelectorAll('.settings-nav-item')]
     return {
       texts: items.map(el => el.textContent.trim()),
-      index: items.findIndex(el => el.textContent.trim() === '资产管理'),
+      index: items.findIndex(el => el.textContent.trim() === '资产'),
       systemIndex: items.findIndex(el => el.textContent.trim() === '系统')
     }
   })()`)
   check(
-    '设置左栏有「资产管理」入口',
+    '设置左栏有「资产」入口',
     navInfo.index >= 0,
     JSON.stringify(navInfo.texts)
   )
   check(
-    '「资产管理」排在「系统」上方',
+    '「资产」排在「系统」上方',
     navInfo.index >= 0 && navInfo.systemIndex >= 0 && navInfo.index < navInfo.systemIndex,
     `${navInfo.index} vs ${navInfo.systemIndex}`
   )
   await evalJs(`(() => {
-    const item = [...document.querySelectorAll('.settings-nav-item')].find(el => el.textContent.trim() === '资产管理')
+    const item = [...document.querySelectorAll('.settings-nav-item')].find(el => el.textContent.trim() === '资产')
     item?.click()
     return true
   })()`)
-  check('打开设置面板的资产管理页', await waitFor(`document.querySelector('.assets-settings')`))
+  check('打开设置面板的资产页', await waitFor(`document.querySelector('.assets-settings')`))
   check(
-    '设置页标题为「资产管理」',
+    '设置页标题为「资产」',
     (await evalJs<string>(`document.querySelector('.settings-main-header h1')?.textContent ?? ''`)) ===
-      '资产管理'
+      '资产'
   )
   check(
     '资产内容分成关联/未关联两个模块,各自放在设置卡片内',
@@ -617,7 +617,7 @@ async function main(): Promise<void> {
     document.querySelector('.status-bar button[title^="设置"]')?.click()
     return true
   })()`)
-  check('重新打开资产管理页', await waitFor(`document.querySelectorAll('.assets-item').length === 5`))
+  check('重新打开资产页', await waitFor(`document.querySelectorAll('.assets-item').length === 5`))
 
   check(
     '点击单个未关联资产的移除按钮',

@@ -2,6 +2,7 @@ import { Compartment, EditorState, type Extension } from '@codemirror/state'
 import { EditorView, keymap, type ViewUpdate } from '@codemirror/view'
 import { lineBoxSelection } from './lineBoxSelection'
 import { clickCoordsFix } from './clickCoordsFix'
+import { wordSelection } from './wordSelection'
 import { completionKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { syntaxHighlighting } from '@codemirror/language'
@@ -130,6 +131,7 @@ export function buildExtensions(
     leadingBlankParagraphSeparator,
     lineBoxSelection(),
     clickCoordsFix(),
+    wordSelection(),
     editorTheme,
     history(),
     // base 必须显式给 markdownLanguage:markdown() 默认 base 是 commonmarkLanguage,

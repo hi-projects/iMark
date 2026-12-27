@@ -57,6 +57,7 @@
   border-radius: 6px 6px 0 0;
   /* 用内阴影而不是 border 画分隔线:圆角不会被一条直边框切掉 */
   box-shadow: inset -1px 0 0 var(--border);
+  background: var(--bg-editor);
   color: var(--text-secondary);
   font-size: 12.5px;
   cursor: pointer;
@@ -67,10 +68,13 @@
   color: var(--text-primary);
 }
 
-/* 激活标签与编辑区同色,视觉上连成一块;底部不留分隔线 */
-.tab-active {
+/* 选中标签保持普通底色,强调色只落在底部边框线上,和未选中标签拉开层次 */
+.tab-active,
+.tab-active:hover {
   background: var(--bg-editor);
-  box-shadow: none;
+  box-shadow:
+    inset -1px 0 0 var(--border),
+    inset 0 -2px 0 var(--accent);
   color: var(--text-primary);
 }
 

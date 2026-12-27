@@ -1,7 +1,8 @@
-import { WidgetType, type EditorView } from '@codemirror/view'
+import { EditorView, WidgetType } from '@codemirror/view'
 import { type ChangeSet, type Line, type Text, type Transaction, type TransactionSpec } from '@codemirror/state'
 import { redo, undo } from '@codemirror/commands'
 import { syntaxTree } from '@codemirror/language'
+import type { SyntaxNode } from '@lezer/common'
 import katex from 'katex'
 import { mathForKatex } from '../math'
 import { fillEquationNumbers } from '../mathNumbering'
@@ -352,6 +353,15 @@ function imageDisplayKey(src: string, width: number | null): string {
   return width == null ? src : `${src}|width=${width}`
 }
 
+/**
+ * 图片 widget DOM 的可变位置状态。
+ *
+ * 文档上方增删文字时图片前后的偏移量会变,CodeMirror 会换一个新的 ImageWidget
+ * 实例;如果直接重建 DOM,`<img>` 要重新读盘,用户看到的就是「删个字画布闪一下」。
+ * 这里让新实例通过 updateDOM 复用旧 DOM,只把闭包里用到的语法结束位置改掉。
+ */
+const imageWidgetAnchors = new WeakMap<HTMLElement, { to: number }>()
+
 /** 图片缩放落盘后的清理回调(widget DOM 被移除时取消待提交的定时器) */
 const imageZoomCleanups = new WeakMap<HTMLElement, () => void>()
 
@@ -407,9 +417,20 @@ export class ImageWidget extends WidgetType {
     )
   }
 
+  /** 只有位置变了(文档上方被编辑):复用旧 DOM,只更新语法结束位置 */
+  updateDOM(dom: HTMLElement, _view: EditorView, from: ImageWidget): boolean {
+    if (from.src !== this.src || from.alt !== this.alt || from.width !== this.width) return false
+    const anchor = imageWidgetAnchors.get(dom)
+    if (!anchor) return false
+    anchor.to = this.to
+    return true
+  }
+
   toDOM(view: EditorView): HTMLElement {
     const wrap = document.createElement('span')
     wrap.className = 'cm-md-image cm-md-widget'
+    const anchor = { to: this.to }
+    imageWidgetAnchors.set(wrap, anchor)
     const img = document.createElement('img')
     const local = this.src.startsWith('imark://')
     const initialWidth = this.width
@@ -436,6 +457,14 @@ export class ImageWidget extends WidgetType {
     const clearErrorLabel = (): void => {
       for (const el of wrap.querySelectorAll('.cm-md-image-error-label')) el.remove()
     }
+    /** 上下结构(竖长)画布标上专用 class:卡片不铺满页宽并居中显示(见 editor.css) */
+    const syncPortraitCanvas = (): void => {
+      if (!wrap.classList.contains('cm-md-image-canvas')) return
+      wrap.classList.toggle(
+        'cm-md-image-canvas-portrait',
+        img.naturalWidth > 0 && img.naturalHeight > img.naturalWidth
+      )
+    }
     const startLoad = (url: string, resetRetries = true): void => {
       loadGeneration += 1
       if (resetRetries) retries = 0
@@ -450,7 +479,13 @@ export class ImageWidget extends WidgetType {
       wrap.classList.add('cm-md-image-loaded')
       wrap.classList.remove('cm-md-image-error')
       clearErrorLabel()
+      syncPortraitCanvas()
       releasePlaceholder()
+      if (wrap.classList.contains('cm-md-image-canvas-portrait') && wrap.isConnected) {
+        setupPortraitViewport()
+      } else {
+        teardownPortraitViewport()
+      }
       // 立即量一次:后台标签 / ResizeObserver 回调迟到时也要把尺寸记下来,
       // 否则下一次从源码态切回来仍然没有占位尺寸
       if (wrap.isConnected) {
@@ -479,6 +514,8 @@ export class ImageWidget extends WidgetType {
         return
       }
       releasePlaceholder()
+      syncPortraitCanvas()
+      teardownPortraitViewport()
       wrap.classList.add('cm-md-image-error')
       clearErrorLabel()
       const label = document.createElement('span')
@@ -537,18 +574,18 @@ export class ImageWidget extends WidgetType {
         return
       }
       const doc = view.state.doc
-      if (this.to < 0 || this.to > doc.length) return
+      if (anchor.to < 0 || anchor.to > doc.length) return
       // 新 widget 建出来时先用当前缩放后的占位尺寸,避免图片重新加载时行高跳一下
       const currentWrap = wrap.getBoundingClientRect()
       imageDisplaySizes.set(imageDisplayKey(this.src, nextWidth), {
         w: currentWrap.width,
         h: currentWrap.height
       })
-      const existing = imageSizeAttr(doc, this.to)
+      const existing = imageSizeAttr(doc, anchor.to)
       const insert = formatImageWidthDirective(nextWidth)
       const changes = existing
         ? { from: existing.from, to: existing.to, insert }
-        : { from: this.to, insert }
+        : { from: anchor.to, insert }
       finishLiveZoom()
       view.dispatch({ changes, userEvent: 'input' })
       persistActiveNoteToDisk()
@@ -560,39 +597,226 @@ export class ImageWidget extends WidgetType {
         persistZoom()
       }, 600)
     }
-    const applyZoom = (next: number): void => {
+
+    /*
+     * 上下结构(竖长)画布:「卡片定宽 + 缩放内容」。
+     *
+     * 卡片尺寸固定在 100% 时的样子,滚轮只缩放卡片内部的画布内容(不再改卡片宽度,
+     * 也不把宽度写回 {width=...});放大后超出卡片的部分裁剪掉,按住鼠标中键拖动平移。
+     */
+    let portraitViewport: {
+      w: number
+      h: number
+      x: number
+      y: number
+      /** 100% 时卡片总高度(含内边距与边框),缩小到 100% 以下时按内容高度收缩 */
+      cardHeight: number
+    } | null = null
+    let portraitPan: {
+      pointerId: number
+      startClientX: number
+      startClientY: number
+      startX: number
+      startY: number
+    } | null = null
+
+    const endPortraitPan = (): void => {
+      if (!portraitPan) return
+      portraitPan = null
+      wrap.classList.remove('cm-md-image-canvas-panning')
+    }
+
+    /** 把卡片与图片恢复到 100% 布局(清除定宽卡片和内容缩放) */
+    const resetPortraitLayout = (): void => {
+      clearPersistTimer()
+      endPortraitPan()
+      portraitViewport = null
+      zoom = 1
+      baseSize = null
+      wrap.classList.remove(
+        'cm-md-image-zooming',
+        'cm-md-image-canvas-viewport',
+        'cm-md-image-canvas-panning'
+      )
+      wrap.style.width = ''
+      wrap.style.height = ''
+      zoomBadge.textContent = ''
+      img.style.transform = ''
+      img.style.height = ''
+      img.style.width = ''
+      // 竖长画布按卡片内宽铺满(100%),历史写入的 {width=...} 不再决定它的显示宽度
+      wrap.classList.remove('cm-md-image-sized')
+    }
+
+    /** 按 100% 时的实际渲染尺寸量出固定卡片大小 */
+    const setupPortraitViewport = (): void => {
+      if (!wrap.classList.contains('cm-md-image-canvas-portrait')) return
+      resetPortraitLayout()
+      const imgRect = img.getBoundingClientRect()
+      const w = imgRect.width
+      const h = imgRect.height
+      if (w <= 0 || h <= 0) return
+      const wrapRect = wrap.getBoundingClientRect()
+      if (wrapRect.width <= 0 || wrapRect.height <= 0) return
+      portraitViewport = { w, h, x: 0, y: 0, cardHeight: wrapRect.height }
+      wrap.style.width = `${wrapRect.width}px`
+      wrap.style.height = `${wrapRect.height}px`
+      wrap.classList.add('cm-md-image-canvas-viewport')
+    }
+
+    const teardownPortraitViewport = (): void => {
+      if (!portraitViewport) return
+      resetPortraitLayout()
+    }
+
+    /** 卡片高度:100% 及以上固定在基准高度;缩小时随内容高度收缩,不留下大片空白 */
+    const syncPortraitCardHeight = (): void => {
+      const vp = portraitViewport
+      if (!vp) return
+      const chrome = vp.cardHeight - vp.h
+      const contentH = zoom < 1 ? vp.h * zoom : vp.h
+      wrap.style.height = `${(contentH + chrome).toFixed(2)}px`
+    }
+
+    /** 平移偏移夹在合理范围:放大后不露出卡片空白,缩小时居中 */
+    const applyPortraitOffset = (): void => {
+      const vp = portraitViewport
+      if (!vp) return
+      const imgW = vp.w * zoom
+      const imgH = vp.h * zoom
+      if (zoom < 1) {
+        // 缩小状态下卡片高度已跟随内容,只需水平居中、顶部对齐
+        vp.x = (vp.w - imgW) / 2
+        vp.y = 0
+      } else {
+        vp.x = Math.min(0, Math.max(vp.w - imgW, vp.x))
+        vp.y = Math.min(0, Math.max(vp.h - imgH, vp.y))
+      }
+      img.style.transform =
+        vp.x === 0 && vp.y === 0 ? '' : `translate(${vp.x.toFixed(2)}px, ${vp.y.toFixed(2)}px)`
+    }
+
+    /** 返回是否真的改变了缩放状态;cursorX/Y 是相对卡片内容区左上角的坐标 */
+    const applyPortraitZoom = (next: number, cursorX: number, cursorY: number): boolean => {
+      const vp = portraitViewport
+      if (!vp) return false
+      // 下限 25%,与其它图片一致;低于 100% 时卡片高度跟随内容收缩,避免空白
       const clamped = Math.min(8, Math.max(0.25, next))
       const normalized = Math.abs(clamped - 1) < 0.005 ? 1 : clamped
-      if (normalized === zoom) return
+      if (Math.abs(normalized - zoom) < 0.0001) return false
+      // 保持鼠标下的内容点不动
+      const ux = (cursorX - vp.x) / zoom
+      const uy = (cursorY - vp.y) / zoom
+      zoom = normalized
+      if (zoom === 1) {
+        wrap.classList.remove('cm-md-image-zooming')
+        img.style.width = ''
+        img.style.height = ''
+        img.style.transform = ''
+        vp.x = 0
+        vp.y = 0
+        syncPortraitCardHeight()
+        zoomBadge.textContent = ''
+        return true
+      }
+      wrap.classList.add('cm-md-image-zooming')
+      img.style.width = `${(vp.w * zoom).toFixed(2)}px`
+      img.style.height = `${(vp.h * zoom).toFixed(2)}px`
+      vp.x = cursorX - ux * zoom
+      vp.y = cursorY - uy * zoom
+      syncPortraitCardHeight()
+      applyPortraitOffset()
+      zoomBadge.textContent = `${Math.round(zoom * 100)}%`
+      return true
+    }
+
+    const portraitViewportPoint = (e: MouseEvent): { x: number; y: number } => {
+      const rect = wrap.getBoundingClientRect()
+      const cs = getComputedStyle(wrap)
+      return {
+        x:
+          e.clientX -
+          rect.left -
+          (parseFloat(cs.borderLeftWidth) || 0) -
+          (parseFloat(cs.paddingLeft) || 0),
+        y:
+          e.clientY -
+          rect.top -
+          (parseFloat(cs.borderTopWidth) || 0) -
+          (parseFloat(cs.paddingTop) || 0)
+      }
+    }
+    /** 画布卡片内图片能占的最大宽度(卡片 max-width 扣掉内边距和边框) */
+    const canvasMaxImageWidth = (): number => {
+      const line = wrap.closest<HTMLElement>('.cm-line')
+      const host = line ?? view.contentDOM
+      const hostStyle = getComputedStyle(host)
+      const available =
+        host.clientWidth -
+        (parseFloat(hostStyle.paddingLeft) || 0) -
+        (parseFloat(hostStyle.paddingRight) || 0)
+      const wrapStyle = getComputedStyle(wrap)
+      const chrome =
+        (parseFloat(wrapStyle.paddingLeft) || 0) +
+        (parseFloat(wrapStyle.paddingRight) || 0) +
+        (parseFloat(wrapStyle.borderLeftWidth) || 0) +
+        (parseFloat(wrapStyle.borderRightWidth) || 0)
+      return Math.max(1, available - chrome)
+    }
+    /** 返回是否真的改变了缩放状态 */
+    const applyZoom = (next: number): boolean => {
+      const clamped = Math.min(8, Math.max(0.25, next))
+      const normalized = Math.abs(clamped - 1) < 0.005 ? 1 : clamped
+      if (normalized === zoom) return false
       if (normalized === 1) {
         finishLiveZoom()
-        return
+        return true
       }
       if (!baseSize) {
         const w = img.offsetWidth
         const h = img.offsetHeight
-        if (w <= 0 || h <= 0) return
+        if (w <= 0 || h <= 0) return false
         baseSize = { w, h }
+      }
+      // 画布卡片:放大到超过卡片内宽时滚轮不生效,内容不撑出卡片
+      if (
+        normalized > zoom &&
+        wrap.classList.contains('cm-md-image-canvas') &&
+        baseSize.w * normalized > canvasMaxImageWidth() + 0.5
+      ) {
+        return false
       }
       zoom = normalized
       wrap.classList.add('cm-md-image-zooming')
       img.style.width = `${(baseSize.w * zoom).toFixed(2)}px`
-      img.style.height = `${(baseSize.h * zoom).toFixed(2)}px`
       zoomBadge.textContent = `${Math.round(zoom * 100)}%`
+      return true
     }
     wrap.addEventListener(
       'wheel',
       e => {
         if (!wrap.classList.contains('cm-md-image-loaded')) return
-        hideImageLoupe()
-        // 悬停在图片上时滚轮归缩放使用,不滚动编辑器
-        e.preventDefault()
-        e.stopPropagation()
         const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1
         const delta = e.deltaY * unit
         if (!delta) return
-        applyZoom(zoom * Math.exp(-delta * 0.0015))
-        if (baseSize && zoom !== 1) schedulePersist()
+        const next = zoom * Math.exp(-delta * 0.0015)
+        if (portraitViewport) {
+          // 竖长画布:滚轮缩放卡片内的画布内容(不写回宽度)。
+          // 缩到最小(25%)后继续向下滚时不再拦截,让滚轮正常滚动编辑器页面。
+          if (zoom <= 0.25 && next < zoom) return
+          hideImageLoupe()
+          e.preventDefault()
+          e.stopPropagation()
+          const pt = portraitViewportPoint(e)
+          applyPortraitZoom(next, pt.x, pt.y)
+          return
+        }
+        hideImageLoupe()
+        // 其它图片/横宽画布:悬停滚轮归缩放使用,不滚动编辑器
+        e.preventDefault()
+        e.stopPropagation()
+        const changed = applyZoom(next)
+        if (changed && baseSize && zoom !== 1) schedulePersist()
       },
       { passive: false }
     )
@@ -609,6 +833,10 @@ export class ImageWidget extends WidgetType {
     if (svgPath) {
       const svgBasePath = svgPath
       wrap.classList.add('cm-md-image-canvas')
+      syncPortraitCanvas()
+      if (wrap.classList.contains('cm-md-image-canvas-portrait') && wrap.isConnected) {
+        setupPortraitViewport()
+      }
       const actions = document.createElement('span')
       actions.className = 'cm-md-svg-actions'
       const addAction = (
@@ -653,15 +881,55 @@ export class ImageWidget extends WidgetType {
         SVG_RENAME_ICON,
         'idraw.canvas.rename'
       )
-      addAction('cm-md-svg-delete', '删除画布', SVG_DELETE_ICON, 'idraw.canvas.delete')
+      addAction('cm-md-svg-delete', '从文档中移除', SVG_DELETE_ICON, 'idraw.canvas.delete')
       wrap.appendChild(actions)
       // 鼠标悬停在画布上时:浮出局部放大镜,显示指针附近的放大内容
       img.addEventListener('mousemove', e => showImageLoupe(img, e))
       img.addEventListener('mouseleave', hideImageLoupe)
     }
 
+    // 竖长画布缩放后按住鼠标中键拖动平移内容
+    wrap.addEventListener('pointerdown', e => {
+      if (e.button !== 1 || !portraitViewport) return
+      const vp = portraitViewport
+      hideImageLoupe()
+      portraitPan = {
+        pointerId: e.pointerId,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startX: vp.x,
+        startY: vp.y
+      }
+      wrap.classList.add('cm-md-image-canvas-panning')
+      try {
+        wrap.setPointerCapture(e.pointerId)
+      } catch {
+        /* 合成事件没有活动指针 */
+      }
+      e.preventDefault()
+      e.stopPropagation()
+    })
+    wrap.addEventListener('pointermove', e => {
+      if (!portraitPan || !portraitViewport || e.pointerId !== portraitPan.pointerId) return
+      const vp = portraitViewport
+      vp.x = portraitPan.startX + (e.clientX - portraitPan.startClientX)
+      vp.y = portraitPan.startY + (e.clientY - portraitPan.startClientY)
+      applyPortraitOffset()
+      e.preventDefault()
+    })
+    const endPortraitPanEvent = (e: PointerEvent): void => {
+      if (!portraitPan || e.pointerId !== portraitPan.pointerId) return
+      endPortraitPan()
+    }
+    wrap.addEventListener('pointerup', endPortraitPanEvent)
+    wrap.addEventListener('pointercancel', endPortraitPanEvent)
+
     // 点击图片本体(不是右上角按钮):进入源码态,光标固定落在语法末尾
     wrap.addEventListener('mousedown', e => {
+      if (e.button === 1) {
+        if (portraitViewport) e.preventDefault()
+        return
+      }
       if (e.button !== 0) return
       hideImageLoupe()
       if (e.target instanceof Element && e.target.closest('button, .cm-md-svg-actions')) return
@@ -673,7 +941,7 @@ export class ImageWidget extends WidgetType {
       endTableCellEditing()
       view.focus()
       view.dispatch({
-        selection: { anchor: this.to },
+        selection: { anchor: anchor.to },
         scrollIntoView: true
       })
     })
@@ -706,7 +974,8 @@ export class ImageWidget extends WidgetType {
     const reloadFromDisk = (): void => {
       if (!wrap.isConnected || !local) return
       clearPersistTimer()
-      if (baseSize || zoom !== 1) finishLiveZoom()
+      if (portraitViewport) resetPortraitLayout()
+      else if (baseSize || zoom !== 1) finishLiveZoom()
       wrap.classList.remove('cm-md-image-error')
       clearErrorLabel()
       startLoad(`${this.src}?v=${++imageLoadVersion}`)
@@ -750,7 +1019,76 @@ export class ImageWidget extends WidgetType {
 }
 
 /**
- * 代码块右上角的复制按钮。
+ * 找到按钮所在行对应的代码块语法节点(FencedCode / CodeBlock)。
+ *
+ * 按钮是挂在装饰上的零长度 widget,拖选/滚动都会重建装饰,位置由 DOM 反查
+ * 比把绝对坐标存进 widget 更稳(同一段代码可能出现在多个位置,缓存还会复用
+ * widget 实例)。
+ */
+function enclosingCodeBlock(view: EditorView, lineEl: Element): SyntaxNode | null {
+  const doc = view.state.doc
+  let lineNo: number
+  try {
+    const pos = view.posAtDOM(lineEl, 0)
+    lineNo = doc.lineAt(Math.min(Math.max(pos, 0), doc.length)).number
+  } catch {
+    return null
+  }
+  let found: SyntaxNode | null = null
+  syntaxTree(view.state).iterate({
+    enter(ref) {
+      if (ref.name !== 'FencedCode' && ref.name !== 'CodeBlock') return
+      const first = doc.lineAt(ref.from).number
+      const lastPos = ref.to > ref.from ? ref.to - 1 : ref.to
+      const last = doc.lineAt(Math.min(Math.max(lastPos, 0), doc.length)).number
+      if (lineNo >= first && lineNo <= last) {
+        found = ref.node
+        return false
+      }
+    }
+  })
+  return found
+}
+
+/**
+ * 删除按钮所在的一整个代码块(围栏 / 缩进块都按整块源码行删掉)。
+ *
+ * 顺手带走跟在块后面的那条空行(如果存在):代码块前后通常各有一条空行
+ * 把段落隔开,只删块会留下连续两条空行;留前面那条当段落分隔即可。
+ */
+function deleteEnclosingCodeBlock(btn: HTMLElement): void {
+  const editor = btn.closest<HTMLElement>('.cm-editor')
+  const view = editor ? EditorView.findFromDOM(editor) : null
+  const lineEl = btn.closest('.cm-line')
+  if (!view || !lineEl || view.state.readOnly) return
+  const node = enclosingCodeBlock(view, lineEl)
+  if (!node) return
+  const doc = view.state.doc
+  const firstLine = doc.lineAt(node.from)
+  const lastPos = node.to > node.from ? node.to - 1 : node.to
+  const lastLine = doc.lineAt(Math.min(Math.max(lastPos, 0), doc.length))
+  let from = firstLine.from
+  let to: number
+  if (doc.sliceString(lastLine.to).trim() === '') {
+    // 代码块在文末(后面只剩空白 / 换行):连同它前面的分隔换行一起删掉
+    to = doc.length
+    if (from > 0) from -= 1
+  } else {
+    to = lastLine.to + 1
+    const next = doc.line(lastLine.number + 1)
+    if (next.text.trim() === '' && next.number < doc.lines) to = next.to + 1
+  }
+  if (to <= from) return
+  view.dispatch({
+    changes: { from, to, insert: '' },
+    selection: { anchor: from },
+    userEvent: 'delete'
+  })
+  view.focus()
+}
+
+/**
+ * 代码块右上角的操作按钮:复制 + 删除。
  *
  * 是**零长度 widget**,不是替换装饰:代码本身留在文档里照常可编辑、可选中,
  * 按钮只是绝对定位到首行右上角(定位参照是 .cm-line 的 position: relative)。
@@ -769,6 +1107,22 @@ export class CodeCopyWidget extends WidgetType {
   }
 
   toDOM(): HTMLElement {
+    const actions = document.createElement('div')
+    actions.className = 'cm-md-code-actions'
+
+    const delBtn = document.createElement('button')
+    delBtn.type = 'button'
+    delBtn.className = 'cm-md-code-delete'
+    delBtn.title = '删除代码块'
+    delBtn.setAttribute('aria-label', '删除代码块')
+    delBtn.replaceChildren(trashIcon())
+    delBtn.addEventListener('mousedown', e => e.preventDefault())
+    delBtn.addEventListener('click', e => {
+      e.preventDefault()
+      e.stopPropagation()
+      deleteEnclosingCodeBlock(delBtn)
+    })
+
     const btn = document.createElement('button')
     btn.type = 'button'
     btn.className = 'cm-md-code-copy'
@@ -787,9 +1141,12 @@ export class CodeCopyWidget extends WidgetType {
     btn.addEventListener('mousedown', e => e.preventDefault())
     btn.addEventListener('click', e => {
       e.preventDefault()
+      e.stopPropagation()
       void copyText(this.code).then(ok => flash(ok ? 'copied' : 'failed'))
     })
-    return btn
+
+    actions.append(delBtn, btn)
+    return actions
   }
 
   ignoreEvent(): boolean {

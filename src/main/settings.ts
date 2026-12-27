@@ -42,6 +42,7 @@ const DEFAULTS: Settings = {
   openFiles: [],
   docPositions: {},
   tabOrder: [],
+  activeTab: null,
   ...EDITOR_DEFAULTS,
   vaults: [],
   vaultExpandedDirs: {},
@@ -160,6 +161,18 @@ function normalize(raw: Partial<Settings>): Settings {
       }
     }
     merged.tabOrder = clean.slice(0, 500)
+  }
+  const rawActiveTab = merged.activeTab as unknown
+  if (rawActiveTab && typeof rawActiveTab === 'object' && !Array.isArray(rawActiveTab)) {
+    const item = rawActiveTab as { kind?: unknown; id?: unknown }
+    merged.activeTab =
+      (item.kind === 'file' || item.kind === 'webview') &&
+      typeof item.id === 'string' &&
+      item.id.length > 0
+        ? { kind: item.kind, id: item.id }
+        : null
+  } else {
+    merged.activeTab = null
   }
   // 文档阅读位置:路径 → 选区 + 滚动快照。手改成非对象 / 缺字段的项直接丢弃,
   // 让恢复流程退回默认的初始位置,而不是拿 NaN 去建选区。

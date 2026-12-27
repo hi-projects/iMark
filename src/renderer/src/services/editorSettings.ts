@@ -66,7 +66,7 @@ function applyQuoteLineSpace(value: number): void {
 
 /**
  * 一级标题下划线(设置 → 样式 → 标题)。
- * editor.css 的 .cm-md-h1 读这两个根变量:打开时是 1px 边框 + 4px 底部留白,
+ * editor.css 的 .cm-md-h1 读这两个根变量:打开时是 1px 边框 + 8px 底部留白,
  * 关闭时删掉变量(退回 none / 0),开关切换立即生效、不碰文档。
  */
 function applyH1Underline(on: boolean): void {
@@ -74,7 +74,7 @@ function applyH1Underline(on: boolean): void {
   const style = document.documentElement.style
   if (on) {
     style.setProperty('--md-h1-underline', '1px solid var(--border)')
-    style.setProperty('--md-h1-underline-pad', '4px')
+    style.setProperty('--md-h1-underline-pad', '8px')
   } else {
     style.removeProperty('--md-h1-underline')
     style.removeProperty('--md-h1-underline-pad')
@@ -319,6 +319,8 @@ let wheelCommitTimer: ReturnType<typeof setTimeout> | null = null
 
 function onFontSizeWheel(e: WheelEvent): void {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+  // 竖长画布把 Ctrl/Cmd+滚轮留给自己缩放卡片内画布内容
+  if (e.target instanceof Element && e.target.closest('.cm-md-image-canvas-portrait')) return
   // Ctrl+滚轮在 Chromium 里默认是页面缩放/滚动:拦下来,统一改成正文字号。
   // 捕获阶段就 stopPropagation,编辑器和其他滚动容器不会再用这次滚轮滚动。
   e.preventDefault()

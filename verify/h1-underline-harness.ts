@@ -124,6 +124,7 @@ async function main(): Promise<void> {
         return {
           h1Style: s.borderBottomStyle,
           h1Width: s.borderBottomWidth,
+          h1Pad: s.paddingBottom,
           h2Style: h2.borderBottomStyle,
           vars: {
             border: root.getPropertyValue('--md-h1-underline').trim(),
@@ -139,7 +140,8 @@ async function main(): Promise<void> {
   console.log(`     ${JSON.stringify(initial)}`)
   check('默认一级标题有 1px solid 下边框', initial.h1Style === 'solid' && initial.h1Width === '1px', JSON.stringify(initial))
   check('二级标题没有下边框', initial.h2Style === 'none', JSON.stringify(initial))
-  check('根变量已设置', initial.vars.border.includes('solid') && initial.vars.pad === '4px', JSON.stringify(initial.vars))
+  check('根变量已设置', initial.vars.border.includes('solid') && initial.vars.pad === '8px', JSON.stringify(initial.vars))
+  check('一级标题实际吃到下划线留白(8px)', initial.h1Pad === '8px', JSON.stringify(initial))
 
   console.log('\n[B] 设置 → 样式:新增「标题」模块')
   await evalJs(`document.querySelector('button[title^="设置"]')?.click()`)

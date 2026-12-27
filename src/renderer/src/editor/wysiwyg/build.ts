@@ -8,7 +8,7 @@ import { mathContentRange } from '../math'
 import { autoTitleChanges, caretGroupRange, codeGroupAt, codeTabsField } from './codeTabs'
 import { getEmptyParagraphs } from '../emptyParagraph'
 import { clearImeComposition, isImeComposing, onStaleComposition } from '../ime'
-import { applyRule, blockKindOf, cachedCodeSource, codeCopyWidget, collapseBlankRuns, lineDeco, type LinkInfo, type RuleContext } from './rules'
+import { applyRule, blockKindOf, cachedCodeSource, codeCopyWidget, collapseBlankRuns, isImageOnlyLineText, lineDeco, type LinkInfo, type RuleContext } from './rules'
 import {
   CheckboxWidget,
   CodeCopyWidget,
@@ -129,8 +129,11 @@ const CJK_CHAR =
  * 外加 % # @ & *、半角圆括号与斜杠(用户按「符号」来用;夹在中文或英文里时,
  * 没这点空隙看起来就粘在一起)。
  * 句读标点(，。！？、；：""''（）等)不在此列。
+ * 下划线只和汉字之间补空隙(见 addSymbolAutospace);`snake_case` 这类英文标识符
+ * 里的下划线两边不补,免得把标识符拆成 `snake _ case`。
  */
 const SPACE_SYMBOL = /[\p{S}%#@&*()/％＃＠＆＊]/u
+const UNDERSCORE = '_'
 
 /** ASCII 符号查表:逐字符扫描时先走位图,非 ASCII 才落到 Unicode 正则 */
 const SPACE_SYMBOL_ASCII = new Uint8Array(128)
@@ -240,15 +243,19 @@ function addSymbolAutospace(
 ): void {
   if (to <= from) return
   const text = ctx.doc.sliceString(from, to)
-  // 整段没有任何可留白符号时直接跳过:纯中文 / 英文正文不会进下面的逐字符扫描
-  if (!SPACE_SYMBOL.test(text)) return
+  // 整段没有任何可留白符号 / 下划线时直接跳过:纯中文 / 英文正文不会进下面的逐字符扫描
+  if (!SPACE_SYMBOL.test(text) && !text.includes(UNDERSCORE)) return
   const tree = syntaxTree(state)
   for (let i = 0; i + 1 < text.length; i++) {
     const left = text[i]!
     const right = text[i + 1]!
     if (left === '\n' || right === '\n') continue
-    const leftSym = isSpaceSymbolChar(left)
-    const rightSym = isSpaceSymbolChar(right)
+    const leftBaseSym = isSpaceSymbolChar(left)
+    const rightBaseSym = isSpaceSymbolChar(right)
+    // 下划线只在另一侧是汉字时算留白符号(如 `属性_node` / `中文_中文`);
+    // 与拉丁字母相邻时保持标识符原样(`snake_case`)。
+    const leftSym = leftBaseSym || (left === UNDERSCORE && CJK_CHAR.test(right))
+    const rightSym = rightBaseSym || (right === UNDERSCORE && CJK_CHAR.test(left))
     if (!leftSym && !rightSym) continue
     const leftPos = from + i
     const rightPos = leftPos + 1
@@ -273,7 +280,10 @@ function addSymbolAutospace(
     // 留白只在「符号 ↔ 中文 / 英文」的边界补;两个符号之间、中文↔英文之间不补
     if (leftSym === rightSym) continue
     const other = leftSym ? right : left
-    if (!CJK_CHAR.test(other) && !LATIN_WORD_CHAR.test(other)) continue
+    const otherIsCjk = CJK_CHAR.test(other)
+    // 下划线类符号(本边界里是下划线而不是其它符号)只和汉字之间留白
+    const symbolIsUnderscore = leftSym ? left === UNDERSCORE : right === UNDERSCORE
+    if (!otherIsCjk && (symbolIsUnderscore || !LATIN_WORD_CHAR.test(other))) continue
     ctx.decos.push({
       from: symbolPos,
       to: symbolPos + 1,
@@ -570,6 +580,8 @@ export class WysiwygPlugin {
   private pointerSelection = false
   /** 左键按住期间:结构空行不因光标落上去而展开(拖选途中也不跳) */
   private pointerDown = false
+  /** 这次按下的点击次数(2 = 双击选词),用于区分拖选和双击 */
+  private pointerClickCount = 1
   /**
    * 这次拖选是从公式 / 图表的源码块内部起手的。
    *
@@ -624,6 +636,10 @@ export class WysiwygPlugin {
   private plainEditNeedsSymbols = false
   /** 当前可见装饰里是否有依赖绝对位置的 widget(表格 / 复选框),无则快速路径免扫描 */
   private hasPositionedWidget = false
+  /** 当前可见装饰里是否有渲染态表格 widget(光标护栏需要它) */
+  private hasTableWidget = false
+  /** 拖选期间选区修正的微任务合并标志 */
+  private blockSnapScheduled = false
   /**
    * 公式切态(渲染块 ↔ 源码)前钉住的那一行,重绘后把滚动条校正回来。
    * 见 captureMathScrollAnchor / restoreMathScrollAnchor。
@@ -679,9 +695,10 @@ export class WysiwygPlugin {
     window.removeEventListener('mouseup', this.onWindowMouseUp, true)
   }
 
-  beginPointerDown(): void {
+  beginPointerDown(clickCount = 1): void {
     this.stopTrailingImageDrag()
     this.pointerDown = true
+    this.pointerClickCount = clickCount
     this.pointerStartedInSource = false
   }
 
@@ -909,6 +926,8 @@ export class WysiwygPlugin {
     range: { from: number; to: number; anchor: number; head: number }
   ): { anchor: number; head: number } | null {
     if (!this.pinRendered) return null
+    // 双击选词只选单词本身,不把隐形的反引号一并纳入选区
+    if (this.pointerClickCount === 2) return null
     const codeAt = (pos: number, bias: 1 | -1): SyntaxNode | null => {
       let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, bias)
       while (node) {
@@ -954,16 +973,12 @@ export class WysiwygPlugin {
     while (leadEnd < end && isSpace(leadEnd)) leadEnd++
     if (leadEnd >= end) {
       /*
-       * 纯空白选区(例如行尾的连续空格 / 缩进里的一段空格):不要整段裁掉,
-       * 否则松开鼠标时用户看到的选区就没了。只去掉首尾的换行符(段间换行与
-       * 被收紧的结构空行),内容行里的空格选区保留;只有换行、没有任何空格
-       * 的选区交给后面的相邻正文吸附。
+       * 纯空白选区(行尾空格 / 缩进空格 / 跨行的换行 + 缩进)整段保留:
+       * 不能只把换行裁掉、留下缩进 —— 从上一行行尾拖到下一行行首前时,
+       * 选区只剩下一截缩进空格,按空格/字符替换时换行没被删掉,两行合并不起来。
+       * 只有换行、没有任何空格的选区同样返回 null,交给后面的相邻正文吸附。
        */
-      if (!/[^\n]/.test(doc.sliceString(start, end))) return null
-      while (start < end && isBreak(start)) start++
-      while (end > start && isBreak(end - 1)) end--
-      if (start >= end) return null
-      if (start === range.from && end === range.to) return null
+      return null
     } else {
       // 开头:只有以换行起手才裁掉换行 + 后续缩进;行内的空格保留
       if (leadEnd > start && isBreak(start)) start = leadEnd
@@ -1204,7 +1219,10 @@ export class WysiwygPlugin {
    * 再由 snapPointerSelection 收尾,避免拖动方向被反复拉回。
    */
   private scheduleBlockSnap(): void {
+    if (this.blockSnapScheduled) return
+    this.blockSnapScheduled = true
     queueMicrotask(() => {
+      this.blockSnapScheduled = false
       const state = this.view.state
       const range = state.selection.main
       if (range.empty) return
@@ -1693,7 +1711,9 @@ export class WysiwygPlugin {
           newText
         ]
         for (const ch of near) {
-          if (ch && SPACE_SYMBOL.test(ch)) {
+          // 下划线只在汉字旁参与留白,同样会让符号装饰变化;漏掉它会导致
+          // 在汉字后刚打下 `_` 时走纯平移快速路径,空隙要等下一次重建才出现
+          if (ch && (SPACE_SYMBOL.test(ch) || ch.includes(UNDERSCORE))) {
             this.plainEditNeedsSymbols = true
             break
           }
@@ -1764,11 +1784,12 @@ export class WysiwygPlugin {
    * 选区变化只涉及普通段落 / 列表行上的行内显隐切换时,只重建受影响行的装饰,
    * 不重算整个可见区。返回 true 表示已成功局部更新。
    *
-   * 条件收得很紧:无文档/视口变化、非拖选;新旧选区都落在单行内;新旧行都是
-   * 非空白普通段落 / 列表 / 标题 / 引用 / 普通围栏代码行;选区碰到的节点都是
-   * 允许局部重算的节点(行内代码 / 强调 / 行内公式 / 转义 / URL / 任务标记等);
-   * 不涉及链接、行内块公式、图片、HTML、表格、公式块、Mermaid/标签组代码块。
-   * 任意旧装饰跨出受影响行、或新生成的装饰跨行时放弃并回落完整重建。
+   * 条件收得很紧:无文档/视口变化、非拖选;新旧选区覆盖的行都是非空白普通
+   * 段落 / 列表 / 标题 / 引用 / 普通围栏代码行(跨行选区最多覆盖 12 行,
+   * 且不能跨围栏代码块);选区碰到的节点都是允许局部重算的节点(行内代码 /
+   * 强调 / 行内公式 / 转义 / URL / 任务标记等);不涉及链接、行内块公式、
+   * 图片、HTML、表格、公式块、Mermaid/标签组代码块。任意旧装饰跨出受影响行、
+   * 或新生成的装饰跨行时放弃并回落完整重建。
    */
   private tryPartialSelectionRebuild(update: ViewUpdate): boolean {
     if (update.docChanged || update.viewportChanged || this.pendingRetry) return false
@@ -1789,12 +1810,11 @@ export class WysiwygPlugin {
     }
     const startDoc = update.startState.doc
     const endDoc = update.state.doc
-    const oldAnchorLine = startDoc.lineAt(oldRange.from).number
-    if (startDoc.lineAt(oldRange.to).number !== oldAnchorLine) return false
-    const newAnchorLine = endDoc.lineAt(newRange.from).number
-    if (endDoc.lineAt(newRange.to).number !== newAnchorLine) return false
-    const oldLine = startDoc.line(oldAnchorLine)
-    const newLine = endDoc.line(newAnchorLine)
+    const oldFirstLine = startDoc.lineAt(oldRange.from).number
+    const oldLastLine = startDoc.lineAt(oldRange.to).number
+    const newFirstLine = endDoc.lineAt(newRange.from).number
+    const newLastLine = endDoc.lineAt(newRange.to).number
+    if (oldLastLine - oldFirstLine > 12 || newLastLine - newFirstLine > 12) return false
     const partialAllowed = new Set([
       'InlineCode',
       'Emphasis',
@@ -1813,7 +1833,10 @@ export class WysiwygPlugin {
       'HeaderMark',
       'Blockquote',
       'QuoteMark',
-      'FencedCode'
+      'FencedCode',
+      'Link',
+      'Image',
+      'HTMLTag'
     ])
     const plainFence = (state: EditorState, node: SyntaxNode): boolean => {
       if (codeGroupAt(state.doc, node, getPendingFence(state)) !== null) return false
@@ -1826,63 +1849,72 @@ export class WysiwygPlugin {
         ?.toLowerCase()
       return lang !== 'mermaid'
     }
-    const namesAt = (state: EditorState, from: number, to: number): string[] | null => {
-      if (getPendingFence(state) !== null) return null
-      const line = state.doc.lineAt(from)
-      if (state.doc.lineAt(to).number !== line.number) return null
-      if (!/\S/.test(line.text)) return null
-      if (!syntaxTreeAvailable(state, line.to)) return null
-      const top = this.topBlockNameAt(state, line.from)
-      if (
-        top !== 'Paragraph' &&
-        top !== 'BulletList' &&
-        top !== 'OrderedList' &&
-        top !== 'Blockquote' &&
-        top !== 'FencedCode' &&
-        !(top && top.startsWith('ATXHeading'))
-      ) {
-        return null
-      }
+    const validateRange = (state: EditorState, from: number, to: number): boolean => {
+      if (getPendingFence(state) !== null) return false
+      const first = state.doc.lineAt(from).number
+      const last = state.doc.lineAt(to).number
+      if (last - first > 12) return false
+      const multiLine = first !== last
       const tree = syntaxTree(state)
-      const names: string[] = []
-      let bad = false
-      tree.iterate({
-        from: line.from,
-        to: line.to,
-        enter: node => {
-          if (node.name === 'Image' || node.name === 'HTMLTag') {
-            bad = true
-            return false
-          }
-          if (
-            WysiwygPlugin.SELECTION_SENSITIVE.has(node.name) &&
-            from <= node.to &&
-            to >= node.from
-          ) {
-            const spansLines =
-              state.doc.lineAt(node.from).number !== state.doc.lineAt(node.to).number
-            if (
-              (spansLines && node.name !== 'Blockquote' && node.name !== 'FencedCode') ||
-              !partialAllowed.has(node.name) ||
-              (node.name === 'FencedCode' && !plainFence(state, node.node))
-            ) {
-              bad = true
-              return false
-            }
-            names.push(node.name)
-          }
-          return undefined
+      for (let n = first; n <= last; n++) {
+        const line = state.doc.line(n)
+        if (!/\S/.test(line.text)) return false
+        if (!syntaxTreeAvailable(state, line.to)) return false
+        const top = this.topBlockNameAt(state, line.from)
+        if (
+          top !== 'Paragraph' &&
+          top !== 'BulletList' &&
+          top !== 'OrderedList' &&
+          top !== 'Blockquote' &&
+          top !== 'FencedCode' &&
+          !(top && top.startsWith('ATXHeading'))
+        ) {
+          return false
         }
-      })
-      return bad ? null : names
+        if (top === 'FencedCode' && multiLine) return false
+        let bad = false
+        tree.iterate({
+          from: line.from,
+          to: line.to,
+          enter: node => {
+            if (
+              WysiwygPlugin.SELECTION_SENSITIVE.has(node.name) &&
+              from <= node.to &&
+              to >= node.from
+            ) {
+              const spansLines =
+                state.doc.lineAt(node.from).number !== state.doc.lineAt(node.to).number
+              if (
+                (spansLines && node.name !== 'Blockquote' && node.name !== 'FencedCode') ||
+                !partialAllowed.has(node.name) ||
+                (node.name === 'FencedCode' &&
+                  (multiLine || !plainFence(state, node.node)))
+              ) {
+                bad = true
+                return false
+              }
+            }
+            return undefined
+          }
+        })
+        if (bad) return false
+      }
+      return true
     }
-    if (namesAt(update.startState, oldRange.from, oldRange.to) === null) return false
-    if (namesAt(update.state, newRange.from, newRange.to) === null) return false
+    if (!validateRange(update.startState, oldRange.from, oldRange.to)) return false
+    if (!validateRange(update.state, newRange.from, newRange.to)) return false
     const state = update.state
     if (selectionInMath(state, this.pinRendered) !== this.mathSource) return false
     const affected = new Map<number, Line>()
-    affected.set(oldLine.from, oldLine)
-    affected.set(newLine.from, newLine)
+    for (let n = oldFirstLine; n <= oldLastLine; n++) {
+      const line = state.doc.line(n)
+      affected.set(line.from, line)
+    }
+    for (let n = newFirstLine; n <= newLastLine; n++) {
+      const line = state.doc.line(n)
+      affected.set(line.from, line)
+    }
+    if (affected.size > 24) return false
     for (const line of affected.values()) {
       if (!syntaxTreeAvailable(state, line.to)) return false
     }
@@ -2019,13 +2051,14 @@ export class WysiwygPlugin {
     this.decorations = Decoration.set([...oldDecos, ...newDecos], true)
     this.atomicSet = Decoration.set([...oldAtomic, ...newAtomic], true)
     this.links = [...oldLinks, ...newLinks]
-    if (
-      newDecos.some(range => {
-        const widget = range.value.spec.widget
-        return widget instanceof TableWidget || widget instanceof CheckboxWidget
-      })
-    ) {
-      this.hasPositionedWidget = true
+    for (const range of newDecos) {
+      const widget = range.value.spec.widget
+      if (widget instanceof TableWidget) {
+        this.hasPositionedWidget = true
+        this.hasTableWidget = true
+      } else if (widget instanceof CheckboxWidget) {
+        this.hasPositionedWidget = true
+      }
     }
     return true
   }
@@ -2115,11 +2148,20 @@ export class WysiwygPlugin {
       const keyboardSelect = update.transactions.some(
         tr => tr.isUserEvent('select') && !tr.isUserEvent('select.pointer')
       )
-      if (keyboardSelect) {
+      const nextSel = update.state.selection
+      if (
+        keyboardSelect &&
+        nextSel.ranges.length === 1 &&
+        isBlankLine(update.state.doc.lineAt(nextSel.main.head).text)
+      ) {
+        // 空光标落在非空行的键盘导航不需要排微任务(原逻辑会立刻早退)
         this.scheduleCaretNormalize(update.startState.selection.main.head)
       }
-      if (this.pointerDown) this.scheduleBlockSnap()
-      else this.scheduleSnap()
+      // 快照吸附只对单区间非空选区有意义;空光标 / 多选区直接跳过
+      if (nextSel.ranges.length === 1 && !nextSel.main.empty) {
+        if (this.pointerDown) this.scheduleBlockSnap()
+        else this.scheduleSnap()
+      }
     }
     const skipRebuild = pinBefore === this.pinRendered && this.isPlainCursorMove(update)
     if (update.docChanged || update.viewportChanged || update.selectionSet || this.pendingRetry) {
@@ -2458,6 +2500,8 @@ export class WysiwygPlugin {
    * 放进单元格；这里再检查时选区通常已经被挪到表格外，不会抢走插入后的焦点。
    */
   private scheduleCaretGuard(fromHead?: number, gapNav = false, gapLine: number | null = null): void {
+    // 没有表格、也不是方向键跨块间距的移动:微任务里两项检查都不会有动作
+    if (!gapNav && !this.hasTableWidget) return
     // 一个微任务里可能连着跑好几轮 update;记住**最早**那个起点,
     // 它才是这次光标移动真正的来处
     if (fromHead !== undefined && this.guardFromHead === null) this.guardFromHead = fromHead
@@ -2770,7 +2814,7 @@ export class WysiwygPlugin {
        * 那些空行是块内容(有代码行装饰)。画成空段落会多出段落间距和裁切,
        * 在代码块里按一次退格把行删空,光标和卡片高度都会跟着跳。
        */
-      for (const pos of [...emptyParagraphs]) {
+      for (const pos of emptyParagraphs) {
         if (insideCodeLikeBlockAt(tree, pos)) emptyParagraphs.delete(pos)
       }
       const ctx: RuleContext = {
@@ -2934,10 +2978,19 @@ export class WysiwygPlugin {
     this.decorations = Decoration.set(decos, true)
     this.atomicSet = Decoration.set(atomic, true)
     this.links = links
-    this.hasPositionedWidget = decos.some(range => {
+    let positioned = false
+    let hasTable = false
+    for (const range of decos) {
       const widget = range.value.spec.widget
-      return widget instanceof TableWidget || widget instanceof CheckboxWidget
-    })
+      if (widget instanceof TableWidget) {
+        positioned = true
+        hasTable = true
+        break
+      }
+      if (widget instanceof CheckboxWidget) positioned = true
+    }
+    this.hasPositionedWidget = positioned
+    this.hasTableWidget = hasTable
 
     if (parsedAll) this.retryCount = 0
   }
@@ -2959,6 +3012,51 @@ export class WysiwygPlugin {
   }
 }
 
+
+/**
+ * 点击落在独占一行的渲染图片的留白区域(图片卡片上方 / 下方的行盒空档,包括
+ * 撑满正文宽度时被挤到下一行的尾随空格)时,光标该落到哪。
+ *
+ * 图片行本身的行盒比卡片高:卡片上下的 padding、以及图片后那个尾随空格换行
+ * 后形成的空白行,点击都会被 CodeMirror 映射到图片语法边界(`from` 或
+ * `to`)。选区一贴到图片节点就翻成源码态,图片高度瞬间塌掉;若这一次点击
+ * 还没松手,鼠标松开时按原坐标重新映射就会落到下方很远的正文上,拖出一大段
+ * 选区(用户实际看到的是源码从图片一路选到后面的标题 / 代码块)。
+ *
+ * 这类留白属于图片与相邻块之间的间隙:和点击块间距一致,上方留白落到上一段
+ * 末尾,下方留白落到下一块开头。真正点在图片卡片上的点击会由 ImageWidget
+ * 自己接住(进入源码态),不会走到这里。
+ */
+function renderedImageBlankAnchor(
+  view: EditorView,
+  pos: number,
+  event: MouseEvent
+): number | null {
+  const line = view.state.doc.lineAt(pos)
+  if (!isImageOnlyLineText(line.text)) return null
+  const lineEl = domLineAt(view, line.from)
+  if (!lineEl) return null
+  const widget = lineEl.querySelector<HTMLElement>('.cm-md-image')
+  if (!widget) return null
+  const rect = widget.getBoundingClientRect()
+  const below = event.clientY > rect.bottom
+  const above = event.clientY < rect.top
+  if (!below && !above) return null
+  const plugin = view.plugin(wysiwygViewPlugin)
+  const kept = new Set(getEmptyParagraphs(view.state))
+  const doc = view.state.doc
+  const find = (dir: 1 | -1): number | null => {
+    for (let n = line.number + dir; n >= 1 && n <= doc.lines; n += dir) {
+      const l = doc.line(n)
+      if (kept.has(l.from)) return dir > 0 ? l.from : l.to
+      if (isBlankLine(l.text)) continue
+      if (plugin && lineReplaced(plugin, l)) continue
+      return dir > 0 ? l.from : l.to
+    }
+    return null
+  }
+  return find(below ? 1 : -1) ?? find(below ? -1 : 1)
+}
 
 /**
  * 点击落点若在图片语法末尾之后的同行空白里,返回应该落到的位置(图片语法末尾)。
@@ -3034,7 +3132,7 @@ export const wysiwygViewPlugin = ViewPlugin.fromClass(WysiwygPlugin, {
     mousedown(event, view) {
       // 点进正文也意味着组合结束 —— 不管 compositionend 有没有补发
       view.plugin(wysiwygViewPlugin)?.resetImeState()
-      if (event.button === 0) view.plugin(wysiwygViewPlugin)?.beginPointerDown()
+      if (event.button === 0) view.plugin(wysiwygViewPlugin)?.beginPointerDown(event.detail)
       if (event.button !== 0) return false
       const target = event.target instanceof Element ? event.target : null
       /*
@@ -3075,6 +3173,18 @@ export const wysiwygViewPlugin = ViewPlugin.fromClass(WysiwygPlugin, {
         const coords = { x: event.clientX, y: event.clientY }
         const pos = view.posAtCoords(coords) ?? view.posAtCoords(coords, false)
         if (pos != null) {
+          const blankImageAnchor = renderedImageBlankAnchor(view, pos, event)
+          if (blankImageAnchor != null) {
+            event.preventDefault()
+            const main = view.state.selection.main
+            const anchor = event.shiftKey ? main.anchor : blankImageAnchor
+            view.dispatch({
+              selection: { anchor, head: blankImageAnchor },
+              userEvent: 'select.pointer'
+            })
+            view.focus()
+            return true
+          }
           const imageEnd = imageTrailingTarget(view, pos)
           if (imageEnd != null) {
             event.preventDefault()

@@ -86,7 +86,7 @@ const title = computed(() => {
   if (settingsNav.page === 'editor') return '编辑器'
   if (settingsNav.page === 'system') return '系统'
   if (settingsNav.page === 'about') return '关于'
-  if (settingsNav.page === 'assets') return '资产管理'
+  if (settingsNav.page === 'assets') return '资产'
   if (settingsNav.page === 'plugin') return selectedExtension.value?.descriptor.displayName ?? '扩展'
   return '外观'
 })
@@ -546,7 +546,7 @@ onBeforeUnmount(() => {
           @click="settingsNav.page = 'assets'"
         >
           <Images :size="15" />
-          <span>资产管理</span>
+          <span>资产</span>
         </button>
         <button
           class="settings-nav-item"
@@ -995,8 +995,8 @@ onBeforeUnmount(() => {
             <div class="settings-card settings-card-compact">
               <div class="settings-row">
                 <div class="settings-row-info">
-                  <div class="settings-row-title">一级标题下划线</div>
-                  <div class="settings-row-desc">在一级标题下方显示一条横线</div>
+                  <div class="settings-row-title">标题下划线</div>
+                  <div class="settings-row-desc">在一级标题下显示下划线</div>
                 </div>
                 <label
                   class="settings-switch"

@@ -209,7 +209,8 @@ function previewSrc(asset: VaultAsset): string {
 }
 
 const ZOOM_MIN = 0.5
-const ZOOM_MAX = 4
+/** 与插入画布图库一致:矢量 SVG 放大上限 1000%,看清密集流程图里的小字 */
+const ZOOM_MAX = 10
 const ZOOM_STEP = 1.15
 
 /** 鼠标在预览图上滚动滚轮:放大 / 缩小,并阻止外层页面跟着滚动 */
@@ -310,7 +311,7 @@ async function confirmRemoveAssets(): Promise<void> {
     }
     if (result.removed.length > 0) {
       pushNotice(`已移除 ${result.removed.length} 个未关联资产`, {
-        title: '资产管理',
+        title: '资产',
         level: 'success'
       })
     }

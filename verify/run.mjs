@@ -71,6 +71,7 @@ if (!name) {
         'block-inner-spacing',
         'h1-underline',
         'first-line-enter',
+        'first-line-enter-heading',
         'source-drag',
         'heading-spacing',
         'inline-code-selection',

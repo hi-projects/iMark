@@ -104,9 +104,12 @@ function syncTabPanel(
       activate: opts.activate,
       persist: !opts.restored
     })
-    // 恢复出来的标签默认不显示；扩展收到的 viewState 也应据此收敛
+    // 恢复出来的标签默认不显示；但如果它正是上次激活的画布标签，已经被
+    // addWebviewTab 切回前台，就不能再把它压回隐藏。
     if (opts.restored) {
-      setTabPanelVisible(panel.panelId, false)
+      if (activeTab()?.panelId !== panel.panelId) {
+        setTabPanelVisible(panel.panelId, false)
+      }
       /*
        * 恢复的可能晚于文档标签,把补全后的混排顺序及时写回设置。
        * 但文档会话还没恢复时(启动早期渲染层只有这个 webview 标签),绝不能写:

@@ -192,9 +192,13 @@
 }
 
 /* 一级标题下划线(设置 → 样式 → 标题):由根变量控制,关闭时为 none、不占高度。
-   选择器保持普通 .cm-md-h1 特异性,用户自定义样式(后注入)仍能覆盖 */
+   必须用和上面 `.cm-editor .cm-line.cm-line { padding: 0 }` 同级或更高的特异度,
+   否则 padding-bottom 会被行清零规则压掉,横线始终贴在行盒最底部、调不动距离。 */
 .cm-md-h1 {
   font-size: 1.4545em;
+}
+
+.cm-editor .cm-line.cm-md-h1 {
   border-bottom: var(--md-h1-underline, none);
   padding-bottom: var(--md-h1-underline-pad, 0);
 }
@@ -342,17 +346,24 @@
 }
 
 /*
- * 代码块右上角的复制按钮(见 wysiwyg/widgets.ts 的 CodeCopyWidget)。
+ * 代码块右上角的操作按钮:删除 + 复制(见 wysiwyg/widgets.ts 的 CodeCopyWidget)。
  * 定位参照是 .cm-line 的 position: relative;按钮不占行内空间。
  * 底色与代码块相同,叠在代码上时不会露出一块别的颜色。
  */
-.cm-md-code-copy {
+.cm-md-code-actions {
   position: absolute;
   /* 下移后按钮底边会伸进下一行:行盒有 position:relative,后面的代码行按文档序
    * 画在它上面,会把按钮底边和 p/y 的下伸部盖掉。抬一层,让按钮压在后续行之上。 */
   z-index: 1;
   top: 9px;
   right: 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cm-md-code-copy,
+.cm-md-code-delete {
   padding: 0 7px;
   height: 20px;
   border: 1px solid var(--border);
@@ -367,10 +378,23 @@
   transition: opacity 0.12s;
 }
 
-.cm-md-code-copy:hover {
+.cm-md-code-delete {
+  width: 20px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cm-md-code-copy:hover,
+.cm-md-code-delete:hover {
   opacity: 1;
   background: var(--bg-toolbar-btn-hover);
   color: var(--text-secondary);
+}
+
+.cm-md-code-delete:hover {
+  color: var(--danger);
 }
 
 /* ---------- 相邻代码块:文件标签页 ---------- */
@@ -1664,6 +1688,32 @@
   background: var(--bg-codeblock);
 }
 
+/*
+ * 上下结构(竖长)的画布:卡片覆盖整个页宽,画布按卡片内宽铺满。
+ * 卡片尺寸随后固定(见 widgets.ts 的定卡视口),滚轮只缩放卡片内的画布内容。
+ */
+.cm-md-image-canvas-portrait {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin-left: 0;
+  margin-right: 0;
+  overflow: hidden;
+}
+
+/* 竖长画布卡片定宽:滚轮只缩放卡片内内容,超出部分裁剪,中键拖动平移 */
+.cm-md-image-canvas-portrait img {
+  width: 100%;
+  height: auto;
+  transform-origin: 0 0;
+}
+
+.cm-md-image-canvas-portrait.cm-md-image-canvas-panning {
+  cursor: grabbing;
+  user-select: none;
+}
+
 /* 画布右上角入口:图标收在卡片内右上角(画布再大也不会超出视口),
    平时隐藏,鼠标悬浮在画布卡片上时才显示 */
 .cm-md-svg-edit,
@@ -1762,6 +1812,20 @@
 /* 悬浮滚轮缩放 / 已持久化的自定义宽度:放开显示上限,正文正常让位 */
 .cm-md-image.cm-md-image-zooming img,
 .cm-md-image.cm-md-image-sized img {
+  max-width: none;
+  max-height: none;
+}
+
+/* 画布卡片内的图片不超过卡片内宽(历史写入的超宽尺寸也收回卡片里) */
+.cm-md-image-canvas.cm-md-image-zooming img,
+.cm-md-image-canvas.cm-md-image-sized img {
+  max-width: 100%;
+  height: auto;
+}
+
+/* 竖长画布是「定宽卡片 + 缩放内容」:内容可以超出卡片,由卡片 overflow:hidden 裁剪 */
+.cm-md-image-canvas-portrait.cm-md-image-zooming img,
+.cm-md-image-canvas-portrait.cm-md-image-sized img {
   max-width: none;
   max-height: none;
 }

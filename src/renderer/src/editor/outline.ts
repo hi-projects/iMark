@@ -97,9 +97,15 @@ export function extractOutline(state: EditorState): OutlineItem[] {
       // SetextHeading 的 node 覆盖下划线行,只取首行文本;ATX 首行即整行
       const line = state.doc.lineAt(node.from)
       const { text, html } = cachedHeadingRender(line.text)
+      /*
+       * 空标题不收录:`## ` / `# ` 刚敲出标记、还没写标题文字时编辑区已经按
+       * 标题行排版,但大纲不能立刻多出一条「(无标题文本)」占位条目(否则用户
+       * 只是想把光标放在新行起标题,侧栏就先跳出一条空标题)。
+       */
+      if (!text) return
       items.push({
         level,
-        text: text || '(无标题文本)',
+        text,
         html,
         from: node.from,
         line: line.number

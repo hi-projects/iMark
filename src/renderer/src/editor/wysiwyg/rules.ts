@@ -554,7 +554,7 @@ function styleParagraphTrim(ctx: RuleContext, para: SyntaxNode): void {
 const IMAGE_ONLY_LINE =
   /^\s*!\[[^\]]*\]\(\s*(?:<[^>\n]*>|(?:[^()\s]|\([^()\n]*\))+)(?:\s+["'][^"'\n]*["'])?\s*\)(?:[ \t]*\{[^{}\n]*\})?\s*$/
 
-function isImageOnlyLineText(text: string): boolean {
+export function isImageOnlyLineText(text: string): boolean {
   return IMAGE_ONLY_LINE.test(text)
 }
 

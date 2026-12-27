@@ -235,7 +235,7 @@ onMounted(async () => {
       // 字号/换行要赶在第一个文档装载前定下来:新建 EditorState 时会读换行偏好
       initEditorSettings(settings)
       // 恢复标签混排顺序:文档标签和扩展标签谁先恢复,都按上次保存的位置落座
-      setSessionTabOrder(settings.tabOrder ?? [])
+      setSessionTabOrder(settings.tabOrder ?? [], settings.activeTab ?? null)
 
       // 启动参数里带的文件优先于「恢复上次会话」:用户双击的就是这一份,
       // 不该先把上次那批标签恢复出来(它还可能属于另一个仓库)。

@@ -165,7 +165,8 @@ const filteredItems = computed<ExtensionUiPickItem[]>(() => {
 })
 
 const GALLERY_ZOOM_MIN = 0.5
-const GALLERY_ZOOM_MAX = 4
+/** 预览为矢量 SVG,放大上限放到 1000% 以便看清密集流程图里的小字 */
+const GALLERY_ZOOM_MAX = 10
 const GALLERY_ZOOM_STEP = 1.15
 const GALLERY_DEFAULT_ZOOM = 1
 const GALLERY_LOUPE_SIZE = 180
@@ -204,7 +205,7 @@ function hideGalleryLoupe(): void {
 function onGalleryPreviewMove(e: MouseEvent): void {
   const item = galleryActiveItem.value
   const img = e.currentTarget as HTMLImageElement | null
-  if (!galleryLoupeEnabled() || !item?.preview || !img) {
+  if (galleryPanning.value || !galleryLoupeEnabled() || !item?.preview || !img) {
     hideGalleryLoupe()
     return
   }
@@ -237,6 +238,107 @@ const galleryNatural = ref<{ width: number; height: number } | null>(null)
 const galleryStageEl = ref<HTMLElement | null>(null)
 const galleryStageSize = ref({ width: 0, height: 0 })
 let galleryStageObserver: ResizeObserver | null = null
+
+/**
+ * 图库卡片悬停切换预览的意图延迟:鼠标只是横穿卡片去右侧预览区时,
+ * 不该顺手把正在看的预览换掉;在卡片上停留片刻才切换。
+ */
+const GALLERY_HOVER_DELAY = 260
+let galleryHoverTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearGalleryHoverTimer(): void {
+  if (galleryHoverTimer === null) return
+  clearTimeout(galleryHoverTimer)
+  galleryHoverTimer = null
+}
+
+function onItemHover(index: number): void {
+  if (!isGallery.value) {
+    activeIndex.value = index
+    return
+  }
+  clearGalleryHoverTimer()
+  if (index === activeIndex.value) return
+  galleryHoverTimer = setTimeout(() => {
+    galleryHoverTimer = null
+    if (isGallery.value) activeIndex.value = index
+  }, GALLERY_HOVER_DELAY)
+}
+
+function onItemLeave(): void {
+  clearGalleryHoverTimer()
+}
+
+/** 预览区按住鼠标中键拖动 = 平移(调整滚动容器的滚动位置) */
+const galleryPanning = ref(false)
+let galleryPanStart: {
+  pointerId: number
+  pointerX: number
+  pointerY: number
+  scrollLeft: number
+  scrollTop: number
+} | null = null
+
+function onGalleryPanStart(e: PointerEvent): void {
+  if (e.button !== 1 || !isGallery.value) return
+  const stage = galleryStageEl.value
+  if (!stage) return
+  hideGalleryLoupe()
+  galleryPanStart = {
+    pointerId: e.pointerId,
+    pointerX: e.clientX,
+    pointerY: e.clientY,
+    scrollLeft: stage.scrollLeft,
+    scrollTop: stage.scrollTop
+  }
+  galleryPanning.value = true
+  try {
+    // 指针捕获:拖动时鼠标移出窗口也继续收到移动/松开事件
+    stage.setPointerCapture(e.pointerId)
+  } catch {
+    /* 合成事件没有活动指针,忽略 */
+  }
+  window.addEventListener('pointermove', onGalleryPanMove)
+  window.addEventListener('pointerup', onGalleryPanEnd)
+  window.addEventListener('pointercancel', onGalleryPanEnd)
+  window.addEventListener('blur', onGalleryPanAbort)
+  e.preventDefault()
+  e.stopPropagation()
+}
+
+function onGalleryPanMove(e: PointerEvent): void {
+  const from = galleryPanStart
+  const stage = galleryStageEl.value
+  if (!from || !stage || e.pointerId !== from.pointerId) return
+  stage.scrollLeft = from.scrollLeft - (e.clientX - from.pointerX)
+  stage.scrollTop = from.scrollTop - (e.clientY - from.pointerY)
+  e.preventDefault()
+}
+
+function onGalleryPanEnd(e?: PointerEvent): void {
+  const from = galleryPanStart
+  if (e && from && e.pointerId !== from.pointerId) return
+  if (from) {
+    const stage = galleryStageEl.value
+    if (stage) {
+      try {
+        if (stage.hasPointerCapture(from.pointerId)) stage.releasePointerCapture(from.pointerId)
+      } catch {
+        /* 指针已释放 */
+      }
+    }
+  }
+  galleryPanStart = null
+  galleryPanning.value = false
+  window.removeEventListener('pointermove', onGalleryPanMove)
+  window.removeEventListener('pointerup', onGalleryPanEnd)
+  window.removeEventListener('pointercancel', onGalleryPanEnd)
+  window.removeEventListener('blur', onGalleryPanAbort)
+}
+
+function onGalleryPanAbort(): void {
+  onGalleryPanEnd()
+}
 
 function updateGalleryStageSize(): void {
   const el = galleryStageEl.value
@@ -306,6 +408,12 @@ watch(
     galleryZoom.value = GALLERY_DEFAULT_ZOOM
     galleryNatural.value = null
     hideGalleryLoupe()
+    onGalleryPanEnd()
+    const stage = galleryStageEl.value
+    if (stage) {
+      stage.scrollLeft = 0
+      stage.scrollTop = 0
+    }
   }
 )
 
@@ -350,7 +458,9 @@ watch(
     gallerySize.value = null
     galleryOffset.value = { x: 0, y: 0 }
     hideGalleryLoupe()
+    clearGalleryHoverTimer()
     onGalleryResizeEnd()
+    onGalleryPanEnd()
   }
 )
 
@@ -435,6 +545,7 @@ function togglePicked(label: string): void {
 function onItemClick(item: ExtensionUiPickItem): void {
   const request = current.value
   if (request?.kind !== 'pick' || request === extensionUiStore.kept) return
+  clearGalleryHoverTimer()
   if (request.canPickMany) togglePicked(item.label)
   else if (request.presentation === 'choice') pickChoiceExtensionUi(item.label)
   else resolveExtensionUi(item.label)
@@ -454,12 +565,14 @@ function onDialogKeydown(e: KeyboardEvent): void {
   if (request.kind === 'input') return
   if (e.key === 'ArrowDown') {
     e.preventDefault()
+    clearGalleryHoverTimer()
     if (filteredItems.value.length > 0) {
       activeIndex.value =
         activeIndex.value < 0 ? 0 : (activeIndex.value + 1) % filteredItems.value.length
     }
   } else if (e.key === 'ArrowUp') {
     e.preventDefault()
+    clearGalleryHoverTimer()
     if (filteredItems.value.length > 0) {
       activeIndex.value =
         activeIndex.value < 0
@@ -484,7 +597,9 @@ function onWindowKeydown(e: KeyboardEvent): void {
 onMounted(() => window.addEventListener('keydown', onWindowKeydown, true))
 onBeforeUnmount(() => {
   clearValidateTimer()
+  clearGalleryHoverTimer()
   onGalleryResizeEnd()
+  onGalleryPanEnd()
   galleryStageObserver?.disconnect()
   galleryStageObserver = null
   window.removeEventListener('keydown', onWindowKeydown, true)
@@ -499,7 +614,8 @@ onBeforeUnmount(() => {
       :class="{
         'ext-dialog-choice': isChoice,
         'ext-dialog-gallery': isGallery,
-        'ext-dialog-gallery-resizing': galleryResizing
+        'ext-dialog-gallery-resizing': galleryResizing,
+        'ext-dialog-message-box': current.kind === 'message'
       }"
       :style="galleryDialogStyle"
       role="dialog"
@@ -588,7 +704,8 @@ onBeforeUnmount(() => {
                 'ext-dialog-gallery-item-warn': isGallery && item.tone === 'warn',
                 'ext-dialog-gallery-item-muted': isGallery && item.tone === 'muted'
               }"
-              @mouseenter="activeIndex = i"
+              @mouseenter="onItemHover(i)"
+              @mouseleave="onItemLeave()"
               @click="onItemClick(item)"
             >
               <span
@@ -641,7 +758,14 @@ onBeforeUnmount(() => {
               <span class="ext-dialog-gallery-pane-title">{{ galleryActiveItem.label }}</span>
               <span class="ext-dialog-gallery-zoom">{{ Math.round(galleryZoom * 100) }}%</span>
             </div>
-            <div ref="galleryStageEl" class="ext-dialog-gallery-stage">
+            <div
+              ref="galleryStageEl"
+              class="ext-dialog-gallery-stage"
+              :class="{ 'is-panning': galleryPanning }"
+              @pointerdown="onGalleryPanStart"
+              @mousedown.middle.prevent
+              @auxclick.middle.prevent
+            >
               <div class="ext-dialog-gallery-stage-inner">
                 <img
                   v-if="galleryActiveItem.preview"

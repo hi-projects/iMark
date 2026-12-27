@@ -724,6 +724,52 @@ async function main(): Promise<void> {
       return within && centerDx <= 2 && centerDy <= 2
     })()`)
   )
+  check(
+    '鼠标只是经过卡片不会立刻切换右侧预览',
+    await evalJs<boolean>(`(() => {
+      const find = label => [...document.querySelectorAll('.ext-dialog-gallery-item')]
+        .find(el => el.querySelector('.ext-dialog-item-label')?.textContent?.trim() === label)
+      const foreign = find('foreign.svg')
+      if (!foreign) return false
+      foreign.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }))
+      foreign.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }))
+      return document.querySelector('.ext-dialog-gallery-pane-title')?.textContent?.trim() === 'flow.svg'
+    })()`)
+  )
+  await sleep(350)
+  check(
+    '快速经过并离开卡片后不会触发出预览切换',
+    await evalJs<boolean>(
+      "document.querySelector('.ext-dialog-gallery-pane-title')?.textContent?.trim() === 'flow.svg'"
+    )
+  )
+  await evalJs(`(() => {
+    const find = label => [...document.querySelectorAll('.ext-dialog-gallery-item')]
+      .find(el => el.querySelector('.ext-dialog-item-label')?.textContent?.trim() === label)
+    find('foreign.svg')?.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }))
+    return true
+  })()`)
+  check(
+    '在卡片上停留片刻后预览切到该卡片',
+    await waitFor(
+      "document.querySelector('.ext-dialog-gallery-pane-title')?.textContent?.trim() === 'foreign.svg'",
+      2000
+    )
+  )
+  await evalJs(`(() => {
+    const find = label => [...document.querySelectorAll('.ext-dialog-gallery-item')]
+      .find(el => el.querySelector('.ext-dialog-item-label')?.textContent?.trim() === label)
+    find('foreign.svg')?.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }))
+    find('flow.svg')?.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }))
+    return true
+  })()`)
+  check(
+    '停留后预览可从 foreign.svg 切回 flow.svg',
+    await waitFor(
+      "document.querySelector('.ext-dialog-gallery-pane-title')?.textContent?.trim() === 'flow.svg'",
+      2000
+    )
+  )
   const beforeResize = await evalJs<{ width: number; height: number }>(`(() => {
     const r = document.querySelector('.ext-dialog-gallery')?.getBoundingClientRect()
     return { width: r?.width ?? 0, height: r?.height ?? 0 }
@@ -808,6 +854,71 @@ async function main(): Promise<void> {
       galleryZoomAfter.label.includes('%') &&
       galleryZoomAfter.label !== galleryZoomBefore.label,
     JSON.stringify({ galleryZoomBefore, galleryZoomAfter })
+  )
+  await evalJs(`(() => {
+    const pane = document.querySelector('.ext-dialog-gallery-pane')
+    for (let i = 0; i < 10; i++) {
+      pane?.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true }))
+    }
+    return true
+  })()`)
+  await sleep(120)
+  const panBefore = await evalJs<{ maxX: number; maxY: number }>(`(() => {
+    const stage = document.querySelector('.ext-dialog-gallery-stage')
+    if (!stage) return { maxX: 0, maxY: 0 }
+    stage.scrollLeft = 0
+    stage.scrollTop = 0
+    return {
+      maxX: stage.scrollWidth - stage.clientWidth,
+      maxY: stage.scrollHeight - stage.clientHeight
+    }
+  })()`)
+  await evalJs(`(() => {
+    const stage = document.querySelector('.ext-dialog-gallery-stage')
+    if (!stage) return false
+    const rect = stage.getBoundingClientRect()
+    const x = rect.left + rect.width / 2
+    const y = rect.top + rect.height / 2
+    stage.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        button: 1, pointerId: 7, clientX: x, clientY: y, bubbles: true, cancelable: true
+      })
+    )
+    return true
+  })()`)
+  await sleep(30)
+  const panDuring = await evalJs<boolean>(`(() => {
+    const stage = document.querySelector('.ext-dialog-gallery-stage')
+    if (!stage) return false
+    const rect = stage.getBoundingClientRect()
+    const x = rect.left + rect.width / 2
+    const y = rect.top + rect.height / 2
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 7, clientX: x - 80, clientY: y - 60, bubbles: true, cancelable: true
+      })
+    )
+    return stage.classList.contains('is-panning')
+  })()`)
+  await evalJs("window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 7, bubbles: true }))")
+  await sleep(60)
+  const panAfter = await evalJs<{ scrollLeft: number; scrollTop: number; panning: boolean }>(`(() => {
+    const stage = document.querySelector('.ext-dialog-gallery-stage')
+    return {
+      scrollLeft: stage?.scrollLeft ?? 0,
+      scrollTop: stage?.scrollTop ?? 0,
+      panning: stage?.classList.contains('is-panning') ?? false
+    }
+  })()`)
+  check(
+    '放大后按住鼠标中键可拖动平移预览图',
+    panBefore.maxX >= 70 &&
+      panBefore.maxY >= 50 &&
+      panDuring &&
+      panAfter.scrollLeft >= 60 &&
+      panAfter.scrollTop >= 40 &&
+      !panAfter.panning,
+    JSON.stringify({ panBefore, panDuring, panAfter })
   )
   check('选择资产目录里的 flow.svg', await pickDialogLabel('flow.svg'))
   check(
@@ -1181,9 +1292,9 @@ async function main(): Promise<void> {
     contribs.commands.some(item => item.command === 'idraw.canvas.rename')
   )
 
-  console.log('\n【10】正文画布悬浮局部放大与删除画布')
+  console.log('\n【10】正文画布悬浮局部放大与从文档中移除画布')
   check(
-    '正文画布上有「删除画布」按钮',
+    '正文画布上有「从文档中移除」按钮',
     await evalJs<boolean>(`!![...document.querySelectorAll('.cm-md-image')]
       .find(el => (el.querySelector('img')?.src || '').includes('flow-renamed.svg'))
       ?.querySelector('.cm-md-svg-delete')`)
@@ -1221,7 +1332,7 @@ async function main(): Promise<void> {
       (await waitFor(`getComputedStyle(document.querySelector('.cm-md-image-loupe')).display === 'none'`))
   )
   check(
-    '点「删除画布」弹出确认框',
+    '点「从文档中移除」弹出确认框',
     await evalJs<boolean>(`(() => {
       const wrap = [...document.querySelectorAll('.cm-md-image')]
         .find(el => (el.querySelector('img')?.src || '').includes('flow-renamed.svg'))
@@ -1229,37 +1340,26 @@ async function main(): Promise<void> {
       if (!btn) return false
       btn.click()
       return true
-    })()`) && (await waitFor("document.querySelector('.ext-dialog-message')?.textContent?.includes('确定删除画布')", 8000))
+    })()`) && (await waitFor("document.querySelector('.ext-dialog-message')?.textContent?.includes('从文档中移除')", 8000))
   )
   check(
-    '确认框有「移到回收站」按钮',
+    '确认框有「移除」按钮',
     await evalJs<boolean>(`[...document.querySelectorAll('.ext-dialog .line-dialog-btn')]
-      .some(el => el.textContent?.trim() === '移到回收站')`)
+      .some(el => el.textContent?.trim() === '移除')`)
   )
   await evalJs(`(() => {
     [...document.querySelectorAll('.ext-dialog .line-dialog-btn')]
-      .find(el => el.textContent?.trim() === '移到回收站')?.click()
+      .find(el => el.textContent?.trim() === '移除')?.click()
     return true
   })()`)
   check(
-    '画布文件被移到回收站(从磁盘移除)',
-    await (async () => {
-      const until = Date.now() + 8000
-      while (Date.now() < until) {
-        if (!existsSync(renamed)) return true
-        await sleep(80)
-      }
-      return false
-    })(),
-    renamed
-  )
-  check(
-    '笔记里指向已删除画布的引用被移除',
+    '笔记里指向该画布的引用被移除',
     await waitFor(
       "!document.querySelector('.cm-content').cmTile.root.view.state.doc.toString().includes('flow-renamed')",
       8000
     )
   )
+  check('画布文件仍保留在资产目录(不在这里删除)', existsSync(renamed), renamed)
   check(
     '命令已注册到扩展命令列表',
     contribs.commands.some(item => item.command === 'idraw.canvas.delete')

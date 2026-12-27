@@ -45,6 +45,11 @@ const DOC = [
   '```text',
   '中文abc',
   '```',
+  '',
+  '属性_node',
+  '中文_中文',
+  '_中文',
+  'snake_case',
   ''
 ].join('\n')
 
@@ -245,6 +250,81 @@ async function main(): Promise<void> {
     JSON.stringify(symbolGaps.texts)
   )
 
+  console.log('\n【B3】下划线与汉字之间补空隙;与英文之间保持标识符原样')
+  const underscoreGaps = await evalJs<{
+    cjkBefore: { left: number; right: number; cls: string } | null
+    cjkBoth: { left: number; right: number; cls: string } | null
+    cjkAfter: { left: number; right: number; cls: string } | null
+    snakeMarked: boolean
+    snakeUnderscore: { left: number; right: number } | null
+    texts: string[]
+  }>(`
+    (() => {
+      const lineOf = text =>
+        [...document.querySelectorAll('.cm-content .cm-line')]
+          .find(el => (el.textContent || '') === text)
+      const underscore = text => {
+        const line = lineOf(text)
+        if (!line) return null
+        const spans = [...line.querySelectorAll('span')].filter(s => (s.textContent || '').includes('_'))
+        if (!spans.length) return { left: 0, right: 0, cls: '' }
+        // 多个 mark 可能形成嵌套 span:逐层累加 margin
+        const all = spans.flatMap(s => [s, ...s.querySelectorAll('span')])
+        const cs = all.map(s => getComputedStyle(s))
+        const cls = spans.map(s => s.className).join(' ')
+        return {
+          left: Math.max(0, ...cs.map(c => parseFloat(c.marginLeft) || 0)),
+          right: Math.max(0, ...cs.map(c => parseFloat(c.marginRight) || 0)),
+          cls
+        }
+      }
+      const snakeLine = lineOf('snake_case')
+      return {
+        cjkBefore: underscore('属性_node'),
+        cjkBoth: underscore('中文_中文'),
+        cjkAfter: underscore('_中文'),
+        snakeMarked: !!snakeLine?.querySelector('.cm-md-symbol-gap-left, .cm-md-symbol-gap-right'),
+        snakeUnderscore: underscore('snake_case'),
+        texts: [...document.querySelectorAll('.cm-content .cm-line')].map(el => el.textContent ?? '')
+      }
+    })()`)
+  console.log(`     ${JSON.stringify(underscoreGaps)}`)
+  check(
+    '汉字与下划线之间(属性_node)左侧补空隙',
+    !!underscoreGaps.cjkBefore && underscoreGaps.cjkBefore.left > 0,
+    JSON.stringify(underscoreGaps.cjkBefore)
+  )
+  check(
+    '汉字与下划线之间(属性_node)右侧与英文不补',
+    !!underscoreGaps.cjkBefore && underscoreGaps.cjkBefore.right === 0,
+    JSON.stringify(underscoreGaps.cjkBefore)
+  )
+  check(
+    '下划线两侧都是汉字(中文_中文)时两侧都补空隙',
+    !!underscoreGaps.cjkBoth && underscoreGaps.cjkBoth.left > 0 && underscoreGaps.cjkBoth.right > 0,
+    JSON.stringify(underscoreGaps.cjkBoth)
+  )
+  check(
+    '下划线在汉字前(_中文)右侧补空隙',
+    !!underscoreGaps.cjkAfter && underscoreGaps.cjkAfter.right > 0,
+    JSON.stringify(underscoreGaps.cjkAfter)
+  )
+  check(
+    '英文标识符 snake_case 的下划线两侧不补空隙',
+    !underscoreGaps.snakeMarked &&
+      !!underscoreGaps.snakeUnderscore &&
+      underscoreGaps.snakeUnderscore.left === 0 &&
+      underscoreGaps.snakeUnderscore.right === 0,
+    JSON.stringify({ marked: underscoreGaps.snakeMarked, u: underscoreGaps.snakeUnderscore })
+  )
+  check(
+    '下划线行文本没有被写入空格',
+    underscoreGaps.texts.some(t => t === '属性_node') &&
+      underscoreGaps.texts.some(t => t === 'snake_case') &&
+      underscoreGaps.texts.filter(t => /属性|中文_|snake/.test(t)).every(t => !/\\s/.test(t)),
+    JSON.stringify(underscoreGaps.texts.filter(t => /属性|中文_|snake/.test(t)))
+  )
+
   console.log('\n【D】光标停在中文与英文交界处仍然留白')
   const boundary = await evalJs<{
     atStart: number
@@ -365,6 +445,41 @@ async function main(): Promise<void> {
     check('拖选过程中行位置不变', stable(before, during), JSON.stringify({ before, during }))
     check('松开鼠标后行位置不变', stable(before, after), JSON.stringify({ before, after }))
   }
+
+  console.log('\n【B4】汉字后输入下划线时立即出现留白(不等下一次重建)')
+  const typeUnderscore = await evalJs<{
+    ok: boolean
+    gap: boolean
+    margin: number
+    restored: boolean
+  }>(`
+    (() => {
+      const content = document.querySelector('.cm-content')
+      const view = content.cmTile.root.view
+      const text = '默认abc间距'
+      const line = view.state.doc.lineAt(view.state.doc.toString().indexOf(text))
+      view.dispatch({ selection: { anchor: line.to } })
+      view.dispatch({
+        changes: { from: line.to, insert: '_' },
+        selection: { anchor: line.to + 1 }
+      })
+      const target = [...document.querySelectorAll('.cm-content .cm-line')]
+        .find(el => el.textContent === text + '_')
+      const gap = target?.querySelector('.cm-md-symbol-gap-left')
+      const margin = gap ? parseFloat(getComputedStyle(gap).marginLeft) : 0
+      view.dispatch({
+        changes: { from: line.to, to: line.to + 1, insert: '' },
+        selection: { anchor: line.to }
+      })
+      const back = view.state.doc.lineAt(line.from).text
+      return { ok: !!target, gap: !!gap, margin, restored: back === text }
+    })()`)
+  check(
+    '汉字后刚输入下划线就补左空隙',
+    typeUnderscore.ok && typeUnderscore.gap && typeUnderscore.margin > 0,
+    JSON.stringify(typeUnderscore)
+  )
+  check('删除下划线后正文恢复', typeUnderscore.restored, JSON.stringify(typeUnderscore))
 
   console.log('\n【C】磁盘上的源码没有被改写')
   const disk = await readFile(note, 'utf8')

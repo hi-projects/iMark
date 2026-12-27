@@ -242,7 +242,8 @@ export async function showVaultPicker(): Promise<void> {
     lastFile: null,
     openFiles: [],
     docPositions: {},
-    tabOrder: sessionTabOrder()
+    tabOrder: sessionTabOrder(),
+    activeTab: null
   })
 }
 
@@ -286,7 +287,7 @@ export async function setSkipVaultPicker(skip: boolean): Promise<void> {
  */
 export async function restoreLastDocument(
   vaultPath: string,
-  settings: Pick<Settings, 'lastFile' | 'openFiles' | 'docPositions' | 'tabOrder'>
+  settings: Pick<Settings, 'lastFile' | 'openFiles' | 'docPositions' | 'tabOrder' | 'activeTab'>
 ): Promise<void> {
   await restoreSession(vaultPath, settings)
 }

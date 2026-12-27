@@ -216,6 +216,14 @@ export const setCodeTabsActive = StateEffect.define<CodeTabSelection>()
 export const codeTabsField = StateField.define<readonly CodeTabSelection[]>({
   create: () => [],
   update(entries, tr) {
+    const hasEffect = tr.effects.some(e => e.is(setCodeTabsActive))
+    if (entries.length === 0 && !hasEffect) {
+      // 绝大多数文档没有代码标签组:没有保存项、也没有显式选标签效果时,
+      // 只需看光标是否刚进入某个组;不在组里就直接复用原来的空数组,不建 Map
+      if (!tr.selection && !tr.docChanged) return entries
+      const at = cursorGroup(tr.state)
+      return at ? [{ key: at.key, index: at.index }] : entries
+    }
     const doc = tr.state.doc
     // 按行首归一:光标在同一行里左右移动、行首插入字符都不会让 key 失配
     const saved = new Map<number, number>()
@@ -376,7 +384,15 @@ function stripSpecs(state: EditorState): CodeTabsSpec[] {
  */
 export const codeTabsStripField = StateField.define<DecorationSet>({
   create: state => stripDecorations(state),
-  update: (_deco, tr) => stripDecorations(tr.state),
+  update(deco, tr) {
+    const hasActiveEffect = tr.effects.some(e => e.is(setCodeTabsActive))
+    if (!tr.docChanged && !hasActiveEffect && deco.size === 0) {
+      // 文档里没有任何代码标签组时,选区/光标变化不会凭空产生标签条
+      return deco
+    }
+    if (!tr.docChanged && !tr.selection && !hasActiveEffect) return deco
+    return stripDecorations(tr.state)
+  },
   provide: field => EditorView.decorations.from(field)
 })
 

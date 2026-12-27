@@ -1240,6 +1240,30 @@
   word-break: break-word;
 }
 
+/* 消息 / 警告确认框:标题正文与备注都居中,备注作为弱化的说明行 */
+.ext-dialog-message-box .ext-dialog-message {
+  text-align: center;
+}
+
+.ext-dialog-message-box .ext-dialog-detail {
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.ext-dialog-message-box .line-dialog-body {
+  gap: 8px;
+}
+
+.ext-dialog-message-box .line-dialog-foot {
+  margin-top: 14px;
+}
+
+.ext-dialog-message-box .line-dialog-btn {
+  padding: 3px 10px;
+  font-size: 11.5px;
+}
+
 /* 输入框的提示是标注：比消息正文小一号，并且不允许鼠标拖选 */
 .ext-dialog-prompt {
   font-size: 11px;
@@ -1265,14 +1289,12 @@
 .ext-dialog-detail {
   max-height: 220px;
   margin: 0;
-  padding: 8px 10px;
+  padding: 0;
   overflow: auto;
-  border-radius: 6px;
-  background: var(--bg-toolbar-btn-hover);
-  color: var(--text-secondary);
-  font-family: var(--font-mono, var(--font-editor));
-  font-size: 12px;
-  line-height: 1.55;
+  color: var(--text-tertiary);
+  font-family: var(--font-editor);
+  font-size: 11.5px;
+  line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -1523,6 +1545,12 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+
+/* 按住鼠标中键拖动平移预览图 */
+.ext-dialog-gallery-stage.is-panning {
+  cursor: grabbing;
+  user-select: none;
 }
 
 .ext-dialog-gallery-stage-inner {

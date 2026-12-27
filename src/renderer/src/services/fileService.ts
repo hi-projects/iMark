@@ -23,6 +23,7 @@ import {
   setSessionPersistSuspended,
   setSessionTabOrder,
   setTabPath,
+  tabBySessionRef,
   tabById,
   tabByPath,
   tabText,
@@ -164,10 +165,10 @@ export async function openFileViaDialog(): Promise<void> {
  */
 export async function restoreSession(
   vaultPath: string,
-  settings: Pick<Settings, 'lastFile' | 'openFiles' | 'docPositions' | 'tabOrder'>
+  settings: Pick<Settings, 'lastFile' | 'openFiles' | 'docPositions' | 'tabOrder' | 'activeTab'>
 ): Promise<void> {
-  // 先载入上次会话的完整混排顺序(含扩展标签);后面文档/扩展标签谁先恢复都按它落位
-  setSessionTabOrder(settings.tabOrder ?? [])
+  // 先载入上次会话的完整混排顺序(含扩展标签)与激活目标;后面文档/扩展标签谁先恢复都按它落位
+  setSessionTabOrder(settings.tabOrder ?? [], settings.activeTab ?? null)
   let lastFile = settings.lastFile
   const remembered = settings.openFiles.filter(p => isInside(vaultPath, p))
   if (!lastFile) {
@@ -228,7 +229,10 @@ export async function restoreSession(
       )
     }
 
-    const target = tabByPath(lastFile)
+    // 上次停在画布等扩展标签上:如果它已经恢复就先激活它;否则先按文档兜底,
+    // 等扩展面板恢复出来时 addWebviewTab 会根据 pendingActiveRef 自动切回去。
+    const preferred = tabBySessionRef(settings.activeTab ?? null)
+    const target = preferred ?? tabByPath(lastFile)
     if (target) activateTab(target.id, { persist: false })
     else if (appStore.tabs[0]) activateTab(appStore.tabs[0].id, { persist: false })
   } finally {
