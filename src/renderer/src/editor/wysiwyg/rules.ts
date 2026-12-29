@@ -1897,7 +1897,14 @@ export function applyRule(node: SyntaxNodeRef, ctx: RuleContext): boolean | void
           ctx,
           node.from,
           sourceEnd,
-          new ImageWidget(src, m[1], node.from, node.to, sizeAttr?.width ?? null)
+          new ImageWidget(
+            src,
+            m[1],
+            node.from,
+            node.to,
+            sizeAttr?.width ?? null,
+            sizeAttr?.zoom ?? null
+          )
         )
         return false
       }

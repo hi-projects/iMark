@@ -11,7 +11,7 @@ import { mermaidErrorMessage, renderMermaid, type MermaidTheme } from '../../ser
 import { extensionById, runExtensionCommand } from '../../services/extensionService'
 import { copyRichText, copyText } from '../../utils/clipboard'
 import { formatWidthsDirective, normalizeWidths } from '../../services/tableWidths'
-import { formatImageWidthDirective, imageSizeAttr } from '../imageSize'
+import { formatImageSizeDirective, imageSizeAttr } from '../imageSize'
 import { api } from '../../services/api'
 
 /** 单元格对齐方式,取自 GFM 分隔行里的冒号;null = 文档没声明,交给 CSS */
@@ -402,7 +402,9 @@ export class ImageWidget extends WidgetType {
     readonly from: number,
     readonly to: number,
     /** 文档里持久化的显示宽度(px);null = 按 CSS 默认上限显示 */
-    readonly width: number | null = null
+    readonly width: number | null = null,
+    /** 文档里持久化的竖长画布内容缩放比例(1 = 100%);null = 默认 100% */
+    readonly initialZoom: number | null = null
   ) {
     super()
   }
@@ -413,13 +415,21 @@ export class ImageWidget extends WidgetType {
       other.alt === this.alt &&
       other.from === this.from &&
       other.to === this.to &&
-      other.width === this.width
+      other.width === this.width &&
+      other.initialZoom === this.initialZoom
     )
   }
 
   /** 只有位置变了(文档上方被编辑):复用旧 DOM,只更新语法结束位置 */
   updateDOM(dom: HTMLElement, _view: EditorView, from: ImageWidget): boolean {
-    if (from.src !== this.src || from.alt !== this.alt || from.width !== this.width) return false
+    if (
+      from.src !== this.src ||
+      from.alt !== this.alt ||
+      from.width !== this.width ||
+      from.initialZoom !== this.initialZoom
+    ) {
+      return false
+    }
     const anchor = imageWidgetAnchors.get(dom)
     if (!anchor) return false
     anchor.to = this.to
@@ -434,6 +444,7 @@ export class ImageWidget extends WidgetType {
     const img = document.createElement('img')
     const local = this.src.startsWith('imark://')
     const initialWidth = this.width
+    const initialZoom = this.initialZoom
     if (initialWidth != null) {
       wrap.classList.add('cm-md-image-sized')
       img.style.width = `${initialWidth}px`
@@ -582,7 +593,7 @@ export class ImageWidget extends WidgetType {
         h: currentWrap.height
       })
       const existing = imageSizeAttr(doc, anchor.to)
-      const insert = formatImageWidthDirective(nextWidth)
+      const insert = formatImageSizeDirective({ width: nextWidth, zoom: existing?.zoom ?? null })!
       const changes = existing
         ? { from: existing.from, to: existing.to, insert }
         : { from: anchor.to, insert }
@@ -590,11 +601,38 @@ export class ImageWidget extends WidgetType {
       view.dispatch({ changes, userEvent: 'input' })
       persistActiveNoteToDisk()
     }
+    /** 把竖长画布的卡片内内容缩放比例写回文档的 `{zoom=...}` */
+    const persistPortraitZoom = (): void => {
+      clearPersistTimer()
+      if (!portraitViewport || !wrap.isConnected || !view.dom.isConnected) return
+      const doc = view.state.doc
+      if (anchor.to < 0 || anchor.to > doc.length) return
+      const existing = imageSizeAttr(doc, anchor.to)
+      const nextZoom = Math.abs(zoom - 1) < 0.005 ? null : zoom
+      const existingZoom = existing?.zoom ?? null
+      if (nextZoom === null && existingZoom === null) return
+      if (nextZoom !== null && existingZoom !== null && Math.abs(existingZoom - nextZoom) < 0.005) {
+        return
+      }
+      const insert = formatImageSizeDirective({ width: existing?.width ?? null, zoom: nextZoom })
+      let changes: { from: number; to?: number; insert: string } | null = null
+      if (insert) {
+        changes = existing
+          ? { from: existing.from, to: existing.to, insert }
+          : { from: anchor.to, insert }
+      } else if (existing) {
+        changes = { from: existing.from, to: existing.to, insert: '' }
+      }
+      if (!changes) return
+      view.dispatch({ changes, userEvent: 'input' })
+      persistActiveNoteToDisk()
+    }
     const schedulePersist = (): void => {
       clearPersistTimer()
       persistTimer = setTimeout(() => {
         persistTimer = null
-        persistZoom()
+        if (portraitViewport) persistPortraitZoom()
+        else persistZoom()
       }, 600)
     }
 
@@ -662,6 +700,11 @@ export class ImageWidget extends WidgetType {
       wrap.style.width = `${wrapRect.width}px`
       wrap.style.height = `${wrapRect.height}px`
       wrap.classList.add('cm-md-image-canvas-viewport')
+      // 文档里持久化的 {zoom=...}:恢复打开前的缩放比例(居中显示)
+      if (initialZoom != null && Math.abs(initialZoom - 1) > 0.005) {
+        // 水平居中、贴顶显示,方便从流程图顶部继续看
+        applyPortraitZoom(initialZoom, w / 2, 0)
+      }
     }
 
     const teardownPortraitViewport = (): void => {
@@ -808,7 +851,8 @@ export class ImageWidget extends WidgetType {
           e.preventDefault()
           e.stopPropagation()
           const pt = portraitViewportPoint(e)
-          applyPortraitZoom(next, pt.x, pt.y)
+          const changed = applyPortraitZoom(next, pt.x, pt.y)
+          if (changed) schedulePersist()
           return
         }
         hideImageLoupe()
@@ -822,7 +866,8 @@ export class ImageWidget extends WidgetType {
     )
     wrap.addEventListener('mouseleave', () => {
       hideImageLoupe()
-      if (baseSize) persistZoom()
+      if (portraitViewport) persistPortraitZoom()
+      else if (baseSize) persistZoom()
     })
 
     // 本地 SVG 右上角给三个入口:在画布中打开、修改画布名称、删除画布。
@@ -936,7 +981,8 @@ export class ImageWidget extends WidgetType {
       e.preventDefault()
       e.stopPropagation()
       // 进入源码态前先把当前缩放尺寸落盘,别把刚滚出来的大小丢掉
-      if (baseSize) persistZoom()
+      if (portraitViewport) persistPortraitZoom()
+      else if (baseSize) persistZoom()
       // 拦下冒泡后 build.ts 的 mousedown 收不到,正在编辑的表格单元格要自己先收尾
       endTableCellEditing()
       view.focus()
